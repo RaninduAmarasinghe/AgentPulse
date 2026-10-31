@@ -1,8 +1,46 @@
+# macOS
 .DS_Store
-/.build
-/Packages
-xcuserdata/
+
+# Swift Package Manager
+.build/
+Packages/
+.swiftpm/
+Package.resolved
+
+# Xcode
 DerivedData/
-.swiftpm/configuration/registries.json
-.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM
+*.dSYM.zip
+
+# Xcode project files
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcuserdatad/
+
+# Playgrounds
+timeline.xctimeline
+playground.xcworkspace
+
+# App packaging
+*.app
+*.ipa
+*.zip
+
+# Logs
+*.log
+
+# Environment and credentials
+.env
+.env.*
+!.env.example
 .netrc
+
+# Temporary files
+*.tmp
+*.swp
