@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:AgentPulse}",
+            "name": "Debug AgentPulse",
+            "target": "AgentPulse",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug AgentPulse"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:AgentPulse}",
+            "name": "Release AgentPulse",
+            "target": "AgentPulse",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release AgentPulse"
+        }
+    ]
+}
