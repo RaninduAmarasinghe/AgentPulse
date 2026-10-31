@@ -1,9 +1,39 @@
-// The Swift Programming Language
-// https://docs.swift.org/swift-book
+import Foundation
 
 @main
-struct AgentPulse {
+struct AgentPulseApp {
+
     static func main() {
-        print("Hello, world!")
+
+        print(
+            """
+
+            ==================================
+                      AGENT PULSE
+               AI Agent Activity Monitor
+            ==================================
+
+            Scanning for AI agents...
+
+            """)
+
+        let detector = AgentDetector()
+
+        let agents = detector.detectAgents()
+
+        if agents.isEmpty {
+
+            print("No AI agents detected.")
+
+        } else {
+
+            print("\nDetected AI Agents:\n")
+
+            for agent in agents {
+                print("✓ \(agent.rawValue)")
+            }
+        }
+
+        print("\nScan completed.")
     }
 }
