@@ -9,6 +9,7 @@ struct DetectedAgentProcess: Identifiable {
     var id: ProcessIdentity {
         ProcessIdentity(
             pid: process.pid,
+            startedAt: process.startedAt,
             executable: process.executable,
             commandLine: process.commandLine
         )
@@ -18,6 +19,7 @@ struct DetectedAgentProcess: Identifiable {
 struct ProcessIdentity: Hashable {
 
     let pid: Int32
+    let startedAt: String
     let executable: String
     let commandLine: String
 }

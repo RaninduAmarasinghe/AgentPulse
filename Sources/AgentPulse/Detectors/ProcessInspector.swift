@@ -12,7 +12,7 @@ final class ProcessInspector {
 
         process.arguments = [
             "-axo",
-            "pid=,ppid=,comm=,args="
+            "pid=,ppid=,lstart=,comm=,args="
         ]
 
         let outputPipe = Pipe()
@@ -50,25 +50,23 @@ final class ProcessInspector {
             whereSeparator: { $0.isWhitespace }
         )
 
-        guard components.count >= 3,
+        // lstart is five whitespace-separated fields; keep parsing positional.
+        guard components.count >= 8,
               let pid = Int32(components[0]),
               let parentPID = Int32(components[1]) else {
             return nil
         }
 
-        let executable = String(components[2])
-
-        let commandLine: String
-
-        if components.count > 3 {
-            commandLine = String(components[3])
-        } else {
-            commandLine = executable
-        }
+        let startedAt = components[2...6].joined(separator: " ")
+        let executable = String(components[7])
+        let commandLine = components.count > 8
+            ? components[8...].joined(separator: " ")
+            : executable
 
         return AgentProcess(
             pid: pid,
             parentPID: parentPID,
+            startedAt: startedAt,
             executable: executable,
             commandLine: commandLine
         )
