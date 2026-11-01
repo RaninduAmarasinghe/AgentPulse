@@ -1,39 +1,37 @@
+
 import Foundation
 
 @main
 struct AgentPulseApp {
 
-    static func main() {
+    static func main() async {
 
-        print(
-            """
+        print("""
+        
+        ==================================
+                  AGENT PULSE
+           AI Agent Activity Monitor
+        ==================================
+        
+        """)
 
-            ==================================
-                      AGENT PULSE
-               AI Agent Activity Monitor
-            ==================================
+        let monitor = AgentMonitor()
 
-            Scanning for AI agents...
+        await monitor.start()
 
-            """)
+        print("\nMonitoring active. Press Control + C to exit.\n")
 
-        let detector = AgentDetector()
+        while !Task.isCancelled {
 
-        let agents = detector.detectAgents()
-
-        if agents.isEmpty {
-
-            print("No AI agents detected.")
-
-        } else {
-
-            print("\nDetected AI Agents:\n")
-
-            for agent in agents {
-                print("✓ \(agent.rawValue)")
+            do {
+                try await Task.sleep(
+                    nanoseconds: 60_000_000_000
+                )
+            } catch {
+                break
             }
         }
 
-        print("\nScan completed.")
+        await monitor.stop()
     }
 }

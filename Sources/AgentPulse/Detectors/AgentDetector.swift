@@ -4,28 +4,25 @@ final class AgentDetector {
 
     private let processInspector: ProcessInspector
 
+    // MARK: - Initialization
+
     init(processInspector: ProcessInspector = ProcessInspector()) {
         self.processInspector = processInspector
     }
 
-    func detectAgents() -> [AgentType] {
+    // MARK: - Detect Agents
 
-        let processes: [AgentProcess]
+    func detectAgents() throws -> [AgentType] {
 
-        do {
-            processes = try processInspector.listRunningProcesses()
-        } catch {
-            print("Process inspection failed: \(error)")
-            return []
-        }
+        let processes = try processInspector.listRunningProcesses()
 
         var detectedAgents = Set<AgentType>()
 
         for process in processes {
 
             let command = """
-            \(process.executable) \(process.commandLine)
-            """.lowercased()
+                \(process.executable) \(process.commandLine)
+                """.lowercased()
 
             if command.contains("codex") {
                 detectedAgents.insert(.codex)
