@@ -2,44 +2,30 @@ import Foundation
 
 final class AgentDetector {
 
+    private let processInspector: ProcessInspector
+
+    init(processInspector: ProcessInspector = ProcessInspector()) {
+        self.processInspector = processInspector
+    }
+
     func detectAgents() -> [AgentType] {
 
-        let process = Process()
-
-        process.executableURL = URL(
-            fileURLWithPath: "/bin/ps"
-        )
-
-        process.arguments = ["-axo", "command"]
-
-        let outputPipe = Pipe()
-
-        process.standardOutput = outputPipe
-        process.standardError = Pipe()
+        let processes: [AgentProcess]
 
         do {
-            try process.run()
+            processes = try processInspector.listRunningProcesses()
         } catch {
-            print("Process execution failed: \(error)")
-            return []
-        }
-
-        let output = outputPipe.fileHandleForReading.readDataToEndOfFile()
-
-        process.waitUntilExit()
-
-        guard let processList = String(
-            data: output,
-            encoding: .utf8
-        ) else {
+            print("Process inspection failed: \(error)")
             return []
         }
 
         var detectedAgents = Set<AgentType>()
 
-        for line in processList.components(separatedBy: .newlines) {
+        for process in processes {
 
-            let command = line.lowercased()
+            let command = """
+            \(process.executable) \(process.commandLine)
+            """.lowercased()
 
             if command.contains("codex") {
                 detectedAgents.insert(.codex)
