@@ -1,20 +1,23 @@
+
 import Foundation
 
 actor AgentMonitor {
 
     private let detector: AgentDetector
 
-    private let pollingIntervalNanoseconds: UInt64
+    private let sessionManager: SessionManager
 
-    private var activeAgents: Set<AgentType> = []
+    private let pollingIntervalNanoseconds: UInt64
 
     private var monitoringTask: Task<Void, Never>?
 
     init(
         detector: AgentDetector = AgentDetector(),
+        sessionManager: SessionManager = SessionManager(),
         pollingIntervalNanoseconds: UInt64 = 2_000_000_000
     ) {
         self.detector = detector
+        self.sessionManager = sessionManager
         self.pollingIntervalNanoseconds = pollingIntervalNanoseconds
     }
 
@@ -55,46 +58,81 @@ actor AgentMonitor {
         while !Task.isCancelled {
 
             do {
-                let detectedAgents = Set(
-                    try detector.detectAgents()
+
+                let detectedProcesses = try detector.detectAgents()
+
+                let events = sessionManager.synchronize(
+                    with: detectedProcesses
                 )
 
-                reportChanges(detectedAgents)
+                reportSessionEvents(events)
 
             } catch {
+
                 print("Monitoring scan failed: \(error)")
             }
 
             do {
+
                 try await Task.sleep(
                     nanoseconds: pollingIntervalNanoseconds
                 )
+
             } catch {
+
                 break
             }
         }
     }
 
-    // MARK: - Detect Agent Changes
+    // MARK: - Report Session Events
 
-    private func reportChanges(_ detectedAgents: Set<AgentType>) {
+    private func reportSessionEvents(_ events: [SessionEvent]) {
 
-        let startedAgents = detectedAgents.subtracting(activeAgents)
+        for event in events {
 
-        let stoppedAgents = activeAgents.subtracting(detectedAgents)
+            switch event {
 
-        for agent in startedAgents.sorted(by: {
-            $0.rawValue < $1.rawValue
-        }) {
-            print("🟢 Agent Started: \(agent.rawValue)")
+            case .started(let session):
+
+                print("""
+                
+                🟢 Agent Session Started
+                   Agent: \(session.agentType.rawValue)
+                   PID: \(session.processIdentity.pid)
+                   Session ID: \(session.id)
+                
+                """)
+
+            case .ended(let session):
+
+                print("""
+                
+                🔴 Agent Session Completed
+                   Agent: \(session.agentType.rawValue)
+                   PID: \(session.processIdentity.pid)
+                   Duration: \(formatDuration(session.duration))
+                
+                """)
+            }
         }
+    }
 
-        for agent in stoppedAgents.sorted(by: {
-            $0.rawValue < $1.rawValue
-        }) {
-            print("🔴 Agent Stopped: \(agent.rawValue)")
-        }
+    // MARK: - Format Duration
 
-        activeAgents = detectedAgents
+    private func formatDuration(_ duration: TimeInterval) -> String {
+
+        let totalSeconds = Int(duration)
+
+        let hours = totalSeconds / 3600
+        let minutes = (totalSeconds % 3600) / 60
+        let seconds = totalSeconds % 60
+
+        return String(
+            format: "%02d:%02d:%02d",
+            hours,
+            minutes,
+            seconds
+        )
     }
 }

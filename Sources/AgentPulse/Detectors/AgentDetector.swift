@@ -10,13 +10,13 @@ final class AgentDetector {
         self.processInspector = processInspector
     }
 
-    // MARK: - Detect Agents
+    // MARK: - Detect Agent Processes
 
-    func detectAgents() throws -> [AgentType] {
+    func detectAgents() throws -> [DetectedAgentProcess] {
 
         let processes = try processInspector.listRunningProcesses()
 
-        var detectedAgents = Set<AgentType>()
+        var detectedAgents: [DetectedAgentProcess] = []
 
         for process in processes {
 
@@ -25,14 +25,25 @@ final class AgentDetector {
                 """.lowercased()
 
             if command.contains("codex") {
-                detectedAgents.insert(.codex)
-            }
 
-            if command.contains("claude") {
-                detectedAgents.insert(.claude)
+                detectedAgents.append(
+                    DetectedAgentProcess(
+                        agentType: .codex,
+                        process: process
+                    )
+                )
+
+            } else if command.contains("claude") {
+
+                detectedAgents.append(
+                    DetectedAgentProcess(
+                        agentType: .claude,
+                        process: process
+                    )
+                )
             }
         }
 
-        return Array(detectedAgents)
+        return detectedAgents
     }
 }
