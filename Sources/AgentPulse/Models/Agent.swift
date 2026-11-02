@@ -1,7 +1,7 @@
 
 import Foundation
 
-enum AgentType: String, Codable, CaseIterable {
+enum AgentType: String, Codable, CaseIterable, Sendable {
     case codex = "Codex"
     case claude = "Claude Code"
 }

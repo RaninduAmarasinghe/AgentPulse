@@ -1,6 +1,6 @@
 import Foundation
 
-struct AgentProcess: Identifiable {
+struct AgentProcess: Identifiable, Sendable {
 
     let pid: Int32
     let parentPID: Int32

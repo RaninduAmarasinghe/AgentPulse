@@ -1,37 +1,27 @@
-
-import Foundation
+import AppKit
+import SwiftUI
 
 @main
-struct AgentPulseApp {
+struct AgentPulseApp: App {
+    @StateObject private var model: DashboardModel
 
-    static func main() async {
+    init() {
+        let model = DashboardModel()
+        _model = StateObject(wrappedValue: model)
+        model.start()
+        NSApplication.shared.setActivationPolicy(.accessory)
+    }
 
-        print("""
-        
-        ==================================
-                  AGENT PULSE
-           AI Agent Activity Monitor
-        ==================================
-        
-        """)
-
-        let monitor = AgentMonitor()
-
-        await monitor.start()
-
-        print("\nMonitoring active. Press Control + C to exit.\n")
-
-        while !Task.isCancelled {
-
-            do {
-                try await Task.sleep(
-                    nanoseconds: 60_000_000_000
-                )
-            } catch {
-                break
-            }
+    var body: some Scene {
+        MenuBarExtra("AgentPulse", systemImage: "waveform.path.ecg") {
+            MenuBarView(model: model)
         }
+        .menuBarExtraStyle(.window)
 
-        await monitor.stop()
+        WindowGroup("AgentPulse", id: "dashboard") {
+            DashboardView(model: model)
+                .frame(minWidth: 820, minHeight: 580)
+        }
+        .defaultSize(width: 980, height: 680)
     }
 }

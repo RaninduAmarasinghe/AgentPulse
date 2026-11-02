@@ -9,16 +9,37 @@ enum SessionEvent {
 
 final class SessionManager {
 
+    private let repository: SessionRepository?
     private var activeSessions: [ProcessIdentity: AgentSession] = [:]
 
     private(set) var completedSessions: [AgentSession] = []
+
+    init(repository: SessionRepository? = nil) throws {
+        self.repository = repository
+
+        guard let repository else { return }
+
+        // Previously active sessions are ended at their last observation so
+        // time while AgentPulse was closed is never counted as active work.
+        let restoredSessions = try repository.loadSessions()
+        for var session in restoredSessions {
+            if session.isActive {
+                session.finish(at: session.lastObservedAt)
+            }
+            completedSessions.append(session)
+        }
+        completedSessions.sort { $0.startedAt < $1.startedAt }
+    }
 
     // MARK: - Synchronize Sessions
 
     func synchronize(
         with detectedProcesses: [DetectedAgentProcess],
         at date: Date = Date()
-    ) -> [SessionEvent] {
+    ) throws -> [SessionEvent] {
+
+        let previousActiveSessions = activeSessions
+        let previousCompletedSessions = completedSessions
 
         var detectedByIdentity: [ProcessIdentity: DetectedAgentProcess] = [:]
 
@@ -55,6 +76,14 @@ final class SessionManager {
             events.append(.started(session))
         }
 
+        // Refresh the observation time on every successful scan for agents
+        // that remain present. This is the recovery boundary after a restart.
+        for identity in detectedIdentities.intersection(existingIdentities) {
+            guard var session = activeSessions[identity] else { continue }
+            session.observe(at: date)
+            activeSessions[identity] = session
+        }
+
         // MARK: - Finish Missing Sessions
 
         for identity in missingIdentities.sorted(by: { $0.pid < $1.pid }) {
@@ -70,6 +99,15 @@ final class SessionManager {
             events.append(.ended(session))
         }
 
+        // Persist a consistent snapshot only after all lifecycle changes for
+        // this scan have been applied. JSONSessionRepository writes atomically.
+        do {
+            try repository?.saveSessions(allSessions)
+        } catch {
+            activeSessions = previousActiveSessions
+            completedSessions = previousCompletedSessions
+            throw error
+        }
         return events
     }
 

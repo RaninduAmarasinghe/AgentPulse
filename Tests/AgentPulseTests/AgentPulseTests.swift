@@ -3,6 +3,59 @@ import Testing
 
 @testable import AgentPulse
 
+private final class MemorySessionRepository: SessionRepository {
+    var sessions: [AgentSession]
+    var saveCount = 0
+
+    init(sessions: [AgentSession] = []) {
+        self.sessions = sessions
+    }
+
+    func loadSessions() throws -> [AgentSession] { sessions }
+
+    func saveSessions(_ sessions: [AgentSession]) throws {
+        self.sessions = sessions
+        saveCount += 1
+    }
+}
+
+private enum TestUsageRepositoryError: Error {
+    case saveFailed
+}
+
+private final class InMemoryUsageRepository: UsageRepository {
+    var records: [TokenUsageRecord]
+    var shouldFailSave: Bool
+
+    init(records: [TokenUsageRecord] = [], shouldFailSave: Bool = false) {
+        self.records = records
+        self.shouldFailSave = shouldFailSave
+    }
+
+    func loadRecords() throws -> [TokenUsageRecord] { records }
+
+    func saveRecords(_ records: [TokenUsageRecord]) throws {
+        if shouldFailSave { throw TestUsageRepositoryError.saveFailed }
+        self.records = records
+    }
+}
+
+private func tokenUsage(
+    input: Int,
+    cached: Int,
+    output: Int,
+    reasoning: Int,
+    total: Int
+) -> TokenUsage {
+    TokenUsage(
+        inputTokens: input,
+        cachedInputTokens: cached,
+        outputTokens: output,
+        reasoningOutputTokens: reasoning,
+        totalTokens: total
+    )
+}
+
 private func process(
     _ pid: Int32,
     parent: Int32,
@@ -17,6 +70,17 @@ private func process(
         executable: executable,
         commandLine: command
     )
+}
+
+private func temporaryJSONL(_ contents: String, extension fileExtension: String = "jsonl") throws
+    -> URL
+{
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("AgentPulseTests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appendingPathComponent("fixture.\(fileExtension)")
+    try contents.write(to: url, atomically: true, encoding: .utf8)
+    return url
 }
 
 @Test func detectsOnlyEntryPointsAndCollapsesAgentChildren() {
@@ -117,4 +181,298 @@ private func process(
     #expect(restored.processIdentity == original.processIdentity)
     #expect(restored.startedAt == original.startedAt)
     #expect(restored.endedAt == nil)
+}
+
+
+@Test func sessionManagerRestoresActiveSessionsAtLastObservation() throws {
+    let identity = ProcessIdentity(
+        pid: 123,
+        startedAt: "Mon Nov 1 10:00:00 2026",
+        executable: "/usr/bin/codex",
+        commandLine: "/usr/bin/codex"
+    )
+    let startedAt = Date(timeIntervalSince1970: 1_800_000_000)
+    let lastObservedAt = startedAt.addingTimeInterval(120)
+    let repository = MemorySessionRepository(sessions: [
+        AgentSession(
+            processIdentity: identity,
+            agentType: .codex,
+            startedAt: startedAt,
+            lastObservedAt: lastObservedAt
+        )
+    ])
+
+    let manager = try SessionManager(repository: repository)
+
+    #expect(manager.currentSessions.isEmpty)
+    #expect(manager.completedSessions.count == 1)
+    #expect(manager.completedSessions[0].endedAt == lastObservedAt)
+    #expect(manager.completedSessions[0].duration == 120)
+}
+
+@Test func sessionManagerPersistsStartsObservationsAndEnds() throws {
+    let repository = MemorySessionRepository()
+    let manager = try SessionManager(repository: repository)
+    let firstScan = Date(timeIntervalSince1970: 1_800_000_000)
+    let secondScan = firstScan.addingTimeInterval(2)
+    let process = DetectedAgentProcess(
+        agentType: .codex,
+        process: process(123, parent: 1, executable: "/usr/bin/codex")
+    )
+
+    let startEvents = try manager.synchronize(with: [process], at: firstScan)
+    #expect(startEvents.count == 1)
+    #expect(repository.sessions.count == 1)
+    #expect(repository.sessions[0].isActive)
+    #expect(repository.sessions[0].lastObservedAt == firstScan)
+
+    _ = try manager.synchronize(with: [process], at: secondScan)
+    #expect(repository.sessions[0].lastObservedAt == secondScan)
+    #expect(repository.saveCount == 2)
+
+    let endEvents = try manager.synchronize(with: [], at: secondScan.addingTimeInterval(2))
+    #expect(endEvents.count == 1)
+    #expect(repository.sessions[0].endedAt == secondScan.addingTimeInterval(2))
+    #expect(repository.saveCount == 3)
+}
+
+
+@Test func codexUsageParserReadsTokenCountMetadataFromPlainJSONL() throws {
+    let fixture =
+        #"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":120,"cached_input_tokens":40,"output_tokens":18,"reasoning_output_tokens":6,"total_tokens":138},"last_token_usage":{"input_tokens":20,"cached_input_tokens":5,"output_tokens":8,"reasoning_output_tokens":2,"total_tokens":28}}}}"#
+    let url = try temporaryJSONL(fixture)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+    let usage = try CodexUsageParser().parse(fileAt: url)
+
+    #expect(
+        usage
+            == TokenUsage(
+                inputTokens: 120,
+                cachedInputTokens: 40,
+                outputTokens: 18,
+                reasoningOutputTokens: 6,
+                totalTokens: 138
+            ))
+}
+
+@Test func codexSessionFileDiscoveryFindsOnlyPlainRolloutJSONLRecursively() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("CodexSessions-\(UUID().uuidString)", isDirectory: true)
+    let nested = root.appendingPathComponent("2026/11/02", isDirectory: true)
+    try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let expected = nested.appendingPathComponent("rollout-example.jsonl")
+    let compressed = nested.appendingPathComponent("rollout-compressed.jsonl.zst")
+    let unrelated = nested.appendingPathComponent("other-rollout.jsonl")
+    for url in [expected, compressed, unrelated] {
+        try Data().write(to: url)
+    }
+
+    let discovered = try CodexSessionFileDiscovery(sessionsDirectoryURL: root).discover()
+
+    #expect(discovered == [expected])
+}
+
+@Test func codexSessionFileDiscoveryReturnsEmptyForMissingDirectory() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("MissingCodexSessions-\(UUID().uuidString)", isDirectory: true)
+
+    #expect(try CodexSessionFileDiscovery(sessionsDirectoryURL: root).discover().isEmpty)
+}
+
+@Test func tokenUsageUsesCodexCodingKeys() throws {
+    let original = TokenUsage(
+        inputTokens: 12,
+        cachedInputTokens: 5,
+        outputTokens: 3,
+        reasoningOutputTokens: 1,
+        totalTokens: 15
+    )
+
+    let encoded = try JSONEncoder().encode(original)
+    let object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Int])
+
+    #expect(object["input_tokens"] == 12)
+    #expect(object["cached_input_tokens"] == 5)
+    #expect(object["output_tokens"] == 3)
+    #expect(object["reasoning_output_tokens"] == 1)
+    #expect(object["total_tokens"] == 15)
+    #expect(try JSONDecoder().decode(TokenUsage.self, from: encoded) == original)
+}
+
+@Test func codexUsageParserKeepsCumulativeSnapshotsWithoutDoubleCounting() throws {
+    let contents =
+        #"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":10,"reasoning_output_tokens":2,"total_tokens":110},"last_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":10,"reasoning_output_tokens":2,"total_tokens":110}}}}"#
+        + "\n"
+        + #"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":125,"cached_input_tokens":25,"output_tokens":15,"reasoning_output_tokens":3,"total_tokens":140},"last_token_usage":{"input_tokens":25,"cached_input_tokens":5,"output_tokens":5,"reasoning_output_tokens":1,"total_tokens":30}}}}"#
+    let url = try temporaryJSONL(contents)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+    let usage = try CodexUsageParser().parse(fileAt: url)
+
+    #expect(
+        usage
+            == TokenUsage(
+                inputTokens: 125,
+                cachedInputTokens: 25,
+                outputTokens: 15,
+                reasoningOutputTokens: 3,
+                totalTokens: 140
+            ))
+}
+
+@Test func codexUsageParserUsesLastUsageOnlyWhenCumulativeSnapshotIsMissing() {
+    let contents =
+        #"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":4,"cached_input_tokens":1,"output_tokens":2,"reasoning_output_tokens":1,"total_tokens":6}}}}"#
+        + "\n"
+        + #"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":3,"cached_input_tokens":1,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":4}}}}"#
+
+    #expect(
+        CodexUsageParser().parse(contents: contents)
+            == TokenUsage(
+                inputTokens: 7,
+                cachedInputTokens: 2,
+                outputTokens: 3,
+                reasoningOutputTokens: 1,
+                totalTokens: 10
+            ))
+}
+
+@Test func codexUsageParserIgnoresOtherRecordsAndMalformedLines() {
+    let contents =
+        #"not json"# + "\n"
+        + #"{"type":"response_item","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":999}}}}"#
+        + "\n"
+        + #"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":7,"total_tokens":7}}}}"#
+
+    #expect(CodexUsageParser().parse(contents: contents).inputTokens == 7)
+}
+
+@Test func codexUsageParserRejectsCompressedJSONL() throws {
+    let url = try temporaryJSONL("", extension: "jsonl.zst")
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+    #expect(throws: CodexUsageParserError.unsupportedFileType) {
+        try CodexUsageParser().parse(fileAt: url)
+    }
+}
+
+@Test func tokenTrackerEmitsFirstSnapshotAsInitialDelta() throws {
+    let tracker = try TokenTracker()
+    let sessionID = UUID()
+    let snapshot = TokenUsage(inputTokens: 12, outputTokens: 4, totalTokens: 16)
+
+    let update = try tracker.recordCumulativeSnapshot(snapshot, for: sessionID)
+
+    #expect(update.sessionID == sessionID)
+    #expect(update.cumulativeUsage == snapshot)
+    #expect(update.delta == snapshot)
+    #expect(!update.counterReset)
+}
+
+@Test func tokenTrackerCalculatesDeltaForIncreasingSnapshot() throws {
+    let tracker = try TokenTracker()
+    let sessionID = UUID()
+    _ = try tracker.recordCumulativeSnapshot(
+        TokenUsage(inputTokens: 12, cachedInputTokens: 3, outputTokens: 4, totalTokens: 16),
+        for: sessionID
+    )
+
+    let update = try tracker.recordCumulativeSnapshot(
+        TokenUsage(inputTokens: 20, cachedInputTokens: 5, outputTokens: 9, totalTokens: 29),
+        for: sessionID
+    )
+
+    #expect(
+        update.delta
+            == TokenUsage(
+                inputTokens: 8, cachedInputTokens: 2, outputTokens: 5, totalTokens: 13
+            ))
+    #expect(!update.counterReset)
+}
+
+@Test func tokenTrackerIgnoresDuplicateSnapshot() throws {
+    let tracker = try TokenTracker()
+    let sessionID = UUID()
+    let snapshot = TokenUsage(inputTokens: 12, outputTokens: 4, totalTokens: 16)
+    _ = try tracker.recordCumulativeSnapshot(snapshot, for: sessionID)
+
+    let update = try tracker.recordCumulativeSnapshot(snapshot, for: sessionID)
+
+    #expect(update.delta == TokenUsage())
+    #expect(!update.counterReset)
+}
+
+@Test func tokenTrackerKeepsIndependentSessionSnapshots() throws {
+    let tracker = try TokenTracker()
+    let firstSession = UUID()
+    let secondSession = UUID()
+    _ = try tracker.recordCumulativeSnapshot(
+        TokenUsage(inputTokens: 20, totalTokens: 20), for: firstSession
+    )
+    _ = try tracker.recordCumulativeSnapshot(
+        TokenUsage(inputTokens: 3, totalTokens: 3), for: secondSession
+    )
+
+    let update = try tracker.recordCumulativeSnapshot(
+        TokenUsage(inputTokens: 7, totalTokens: 7), for: secondSession
+    )
+
+    #expect(update.delta == TokenUsage(inputTokens: 4, totalTokens: 4))
+    #expect(!update.counterReset)
+}
+
+@Test func tokenTrackerReportsCounterResetAndStartsNewEpoch() throws {
+    let tracker = try TokenTracker()
+    let sessionID = UUID()
+    _ = try tracker.recordCumulativeSnapshot(
+        TokenUsage(inputTokens: 120, outputTokens: 30, totalTokens: 150),
+        for: sessionID
+    )
+    let resetSnapshot = TokenUsage(inputTokens: 8, outputTokens: 2, totalTokens: 10)
+
+    let update = try tracker.recordCumulativeSnapshot(resetSnapshot, for: sessionID)
+    let nextUpdate = try tracker.recordCumulativeSnapshot(
+        TokenUsage(inputTokens: 11, outputTokens: 5, totalTokens: 16),
+        for: sessionID
+    )
+
+    #expect(update.counterReset)
+    #expect(update.delta == resetSnapshot)
+    #expect(!nextUpdate.counterReset)
+    #expect(nextUpdate.delta == TokenUsage(inputTokens: 3, outputTokens: 3, totalTokens: 6))
+}
+
+@Test func tokenTrackerRestoresSnapshotsAndAccumulatedUsageFromRepository() throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("AgentPulseUsageTests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let repository = try JSONUsageRepository(
+        fileURL: directory.appendingPathComponent("usage.json"))
+    let sessionID = UUID()
+    let firstTracker = try TokenTracker(repository: repository)
+    _ = try firstTracker.recordCumulativeSnapshot(
+        TokenUsage(inputTokens: 12, outputTokens: 4, totalTokens: 16), for: sessionID
+    )
+
+    let restoredTracker = try TokenTracker(repository: repository)
+    let duplicate = try restoredTracker.recordCumulativeSnapshot(
+        TokenUsage(inputTokens: 12, outputTokens: 4, totalTokens: 16), for: sessionID
+    )
+    let increased = try restoredTracker.recordCumulativeSnapshot(
+        TokenUsage(inputTokens: 15, outputTokens: 6, totalTokens: 21), for: sessionID
+    )
+
+    #expect(duplicate.delta == TokenUsage())
+    #expect(increased.delta == TokenUsage(inputTokens: 3, outputTokens: 2, totalTokens: 5))
+    #expect(
+        restoredTracker.accumulatedUsage(for: sessionID)
+            == TokenUsage(
+                inputTokens: 15, outputTokens: 6, totalTokens: 21
+            ))
+
 }

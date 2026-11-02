@@ -13,11 +13,13 @@ actor AgentMonitor {
 
     init(
         detector: AgentDetector = AgentDetector(),
-        sessionManager: SessionManager = SessionManager(),
+        sessionManager: SessionManager? = nil,
         pollingIntervalNanoseconds: UInt64 = 2_000_000_000
-    ) {
+    ) throws {
         self.detector = detector
-        self.sessionManager = sessionManager
+        self.sessionManager = try sessionManager ?? SessionManager(
+            repository: JSONSessionRepository()
+        )
         self.pollingIntervalNanoseconds = pollingIntervalNanoseconds
     }
 
@@ -61,7 +63,7 @@ actor AgentMonitor {
 
                 let detectedProcesses = try detector.detectAgents()
 
-                let events = sessionManager.synchronize(
+                let events = try sessionManager.synchronize(
                     with: detectedProcesses
                 )
 
