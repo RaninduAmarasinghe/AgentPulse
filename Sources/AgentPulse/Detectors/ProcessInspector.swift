@@ -42,15 +42,15 @@ final class ProcessInspector {
             .compactMap { parseProcessLine($0) }
     }
 
-    private func parseProcessLine(_ line: String) -> AgentProcess? {
+    func parseProcessLine(_ line: String) -> AgentProcess? {
 
         let components = line.split(
-            maxSplits: 3,
+            maxSplits: 8,
             omittingEmptySubsequences: true,
             whereSeparator: { $0.isWhitespace }
         )
 
-        // lstart is five whitespace-separated fields; keep parsing positional.
+        // PID, PPID, five lstart fields, and executable precede the command line.
         guard components.count >= 8,
               let pid = Int32(components[0]),
               let parentPID = Int32(components[1]) else {
