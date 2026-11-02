@@ -1,4 +1,3 @@
-
 import Foundation
 
 struct AgentSession: Identifiable, Codable {
@@ -9,21 +8,25 @@ struct AgentSession: Identifiable, Codable {
     let agentType: AgentType
 
     let startedAt: Date
-
     var endedAt: Date?
+
+    // Last time AgentPulse observed this agent running.
+    var lastObservedAt: Date
 
     init(
         id: UUID = UUID(),
         processIdentity: ProcessIdentity,
         agentType: AgentType,
         startedAt: Date = Date(),
-        endedAt: Date? = nil
+        endedAt: Date? = nil,
+        lastObservedAt: Date? = nil
     ) {
         self.id = id
         self.processIdentity = processIdentity
         self.agentType = agentType
         self.startedAt = startedAt
         self.endedAt = endedAt
+        self.lastObservedAt = lastObservedAt ?? startedAt
     }
 
     var isActive: Bool {
@@ -33,8 +36,16 @@ struct AgentSession: Identifiable, Codable {
     var duration: TimeInterval {
         TimeTracker.duration(
             startedAt: startedAt,
-            endedAt: endedAt
+            endedAt: endedAt ?? lastObservedAt
         )
+    }
+
+    mutating func observe(at date: Date = Date()) {
+        guard isActive else {
+            return
+        }
+
+        lastObservedAt = date
     }
 
     mutating func finish(at date: Date = Date()) {
@@ -42,6 +53,7 @@ struct AgentSession: Identifiable, Codable {
             return
         }
 
+        lastObservedAt = date
         endedAt = date
     }
 }
