@@ -1,7 +1,7 @@
 
 import Foundation
 
-struct AgentSession: Identifiable {
+struct AgentSession: Identifiable, Codable {
 
     let id: UUID
 

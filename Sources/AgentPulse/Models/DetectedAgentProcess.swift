@@ -16,7 +16,7 @@ struct DetectedAgentProcess: Identifiable {
     }
 }
 
-struct ProcessIdentity: Hashable {
+struct ProcessIdentity: Hashable, Codable {
 
     let pid: Int32
     let startedAt: String
