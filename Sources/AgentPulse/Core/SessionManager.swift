@@ -11,6 +11,9 @@ final class SessionManager {
 
     private let repository: SessionRepository?
     private var activeSessions: [ProcessIdentity: AgentSession] = [:]
+    /// Active records are held here until the first successful scan determines
+    /// whether their exact PID/start-time identity survived the app restart.
+    private var sessionsAwaitingRecovery: [ProcessIdentity: AgentSession] = [:]
 
     private(set) var completedSessions: [AgentSession] = []
 
@@ -19,11 +22,15 @@ final class SessionManager {
 
         guard let repository else { return }
 
-        // Previously active sessions are ended at their last observation so
-        // time while AgentPulse was closed is never counted as active work.
+        // Expose active sessions as completed at their last observation until
+        // the first scan confirms their process tree is still alive. Matching
+        // process identities resume the same logical session below.
         let restoredSessions = try repository.loadSessions()
-        for var session in restoredSessions {
+        var seenIDs = Set<UUID>()
+        for var session in restoredSessions.sorted(by: { $0.startedAt < $1.startedAt }) {
+            guard seenIDs.insert(session.id).inserted else { continue }
             if session.isActive {
+                sessionsAwaitingRecovery[session.processIdentity] = session
                 session.finish(at: session.lastObservedAt)
             }
             completedSessions.append(session)
@@ -40,6 +47,7 @@ final class SessionManager {
 
         let previousActiveSessions = activeSessions
         let previousCompletedSessions = completedSessions
+        let previousSessionsAwaitingRecovery = sessionsAwaitingRecovery
 
         var detectedByIdentity: [ProcessIdentity: DetectedAgentProcess] = [:]
 
@@ -47,56 +55,87 @@ final class SessionManager {
             detectedByIdentity[detectedProcess.id] = detectedProcess
         }
 
-        let detectedIdentities = Set(detectedByIdentity.keys)
-
-        let existingIdentities = Set(activeSessions.keys)
-
-        let newIdentities = detectedIdentities.subtracting(existingIdentities)
-
-        let missingIdentities = existingIdentities.subtracting(detectedIdentities)
-
         var events: [SessionEvent] = []
+
+        var unclaimedDetected = detectedByIdentity
+        var matchedActiveAnchors = Set<ProcessIdentity>()
+
+        // Match active sessions against their previously observed member
+        // processes. This preserves the session ID if a Codex/Claude root
+        // process exits while one of its already-seen agent children remains.
+        for (anchor, oldSession) in Array(activeSessions) {
+            guard let match = bestMatch(for: oldSession, in: unclaimedDetected) else {
+                continue
+            }
+            unclaimedDetected.removeValue(forKey: match.id)
+            var session = oldSession
+            session.processIdentity = match.id
+            session.relatedProcessIdentities = Array(
+                Set(session.relatedProcessIdentities + match.relatedProcessIdentities)
+            ).sorted { $0.pid < $1.pid }
+            session.identityConfidence = session.relatedProcessIdentities.count > 1
+                ? .processTree : match.identityConfidence
+            session.observe(at: date)
+            activeSessions[anchor] = session
+            matchedActiveAnchors.insert(anchor)
+        }
+
+        let endedAnchors = activeSessions.keys.filter { !matchedActiveAnchors.contains($0) }
+        for anchor in endedAnchors {
+            guard var session = activeSessions.removeValue(forKey: anchor) else { continue }
+            session.finish(at: date)
+            completedSessions.append(session)
+            events.append(.ended(session))
+        }
+
+        // Recover persisted sessions once, using any surviving process member.
+        // Older app versions persisted one active row per process. When several
+        // of those records now match one detector group, merge those confirmed
+        // process records back into one logical session and keep its earliest ID.
+        let pendingRecovery = Array(sessionsAwaitingRecovery.values)
+        for identity in unclaimedDetected.keys.sorted(by: { $0.pid < $1.pid }) {
+            guard let detection = unclaimedDetected[identity] else { continue }
+            let detectionMembers = Set(detection.relatedProcessIdentities)
+            let recoveredSessions = pendingRecovery
+                .filter { $0.agentType == detection.agentType }
+                .filter { !Set($0.relatedProcessIdentities).isDisjoint(with: detectionMembers) }
+                .sorted {
+                    if $0.startedAt != $1.startedAt { return $0.startedAt < $1.startedAt }
+                    return $0.id.uuidString < $1.id.uuidString
+                }
+            guard let primary = recoveredSessions.first else { continue }
+
+            unclaimedDetected.removeValue(forKey: identity)
+            let recoveredIDs = Set(recoveredSessions.map(\.id))
+            completedSessions.removeAll { recoveredIDs.contains($0.id) }
+
+            var session = primary
+            session.processIdentity = detection.id
+            session.relatedProcessIdentities = Array(
+                Set(recoveredSessions.flatMap(\.relatedProcessIdentities) + detection.relatedProcessIdentities)
+            ).sorted { $0.pid < $1.pid }
+            session.identityConfidence = session.relatedProcessIdentities.count > 1
+                ? .processTree : detection.identityConfidence
+            session.observe(at: date)
+            activeSessions[primary.processIdentity] = session
+        }
+        sessionsAwaitingRecovery.removeAll()
 
         // MARK: - Create New Sessions
 
-        for identity in newIdentities.sorted(by: { $0.pid < $1.pid }) {
-
-            guard let detectedProcess = detectedByIdentity[identity] else {
-                continue
-            }
-
+        for identity in unclaimedDetected.keys.sorted(by: { $0.pid < $1.pid }) {
+            guard let detectedProcess = unclaimedDetected[identity] else { continue }
             let session = AgentSession(
                 processIdentity: identity,
                 agentType: detectedProcess.agentType,
-                startedAt: date
+                startedAt: detectedProcess.process.startedAtDate ?? date,
+                relatedProcessIdentities: detectedProcess.relatedProcessIdentities,
+                identityConfidence: detectedProcess.identityConfidence
             )
 
             activeSessions[identity] = session
 
             events.append(.started(session))
-        }
-
-        // Refresh the observation time on every successful scan for agents
-        // that remain present. This is the recovery boundary after a restart.
-        for identity in detectedIdentities.intersection(existingIdentities) {
-            guard var session = activeSessions[identity] else { continue }
-            session.observe(at: date)
-            activeSessions[identity] = session
-        }
-
-        // MARK: - Finish Missing Sessions
-
-        for identity in missingIdentities.sorted(by: { $0.pid < $1.pid }) {
-
-            guard var session = activeSessions.removeValue(forKey: identity) else {
-                continue
-            }
-
-            session.finish(at: date)
-
-            completedSessions.append(session)
-
-            events.append(.ended(session))
         }
 
         // Persist a consistent snapshot only after all lifecycle changes for
@@ -106,9 +145,29 @@ final class SessionManager {
         } catch {
             activeSessions = previousActiveSessions
             completedSessions = previousCompletedSessions
+            sessionsAwaitingRecovery = previousSessionsAwaitingRecovery
             throw error
         }
         return events
+    }
+
+    private func bestMatch(
+        for session: AgentSession,
+        in detections: [ProcessIdentity: DetectedAgentProcess]
+    ) -> DetectedAgentProcess? {
+        detections.values
+            .filter { $0.agentType == session.agentType }
+            .map { detection in
+                let memberSet = Set(detection.relatedProcessIdentities)
+                let previousSet = Set(session.relatedProcessIdentities)
+                return (detection, memberSet.intersection(previousSet).count)
+            }
+            .filter { $0.1 > 0 }
+            .sorted {
+                if $0.1 != $1.1 { return $0.1 > $1.1 }
+                return $0.0.id.pid < $1.0.id.pid
+            }
+            .first?.0
     }
 
     // MARK: - Retrieve Active Sessions

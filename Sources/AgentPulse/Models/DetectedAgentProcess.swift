@@ -1,10 +1,39 @@
 
 import Foundation
 
+enum SessionIdentityConfidence: String, Codable, Sendable {
+    /// A root and one or more same-agent descendants establish process lineage.
+    case processTree
+    /// No correlated agent session UUID is available; the process root is the fallback.
+    case processAnchor
+}
+
 struct DetectedAgentProcess: Identifiable, Sendable {
 
     let agentType: AgentType
     let process: AgentProcess
+    /// All matching agent processes in this same-type process tree. The root
+    /// is the display anchor; members let tracking survive root/child exits.
+    let relatedProcessIdentities: [ProcessIdentity]
+
+    var identityConfidence: SessionIdentityConfidence {
+        relatedProcessIdentities.count > 1 ? .processTree : .processAnchor
+    }
+
+    init(
+        agentType: AgentType,
+        process: AgentProcess,
+        relatedProcessIdentities: [ProcessIdentity]? = nil
+    ) {
+        self.agentType = agentType
+        self.process = process
+        let root = ProcessIdentity(
+            pid: process.pid,
+            startedAt: process.startedAt,
+            executable: process.executable
+        )
+        self.relatedProcessIdentities = relatedProcessIdentities ?? [root]
+    }
 
     var id: ProcessIdentity {
         ProcessIdentity(

@@ -9,11 +9,16 @@ struct AgentSession: Identifiable, Codable, Sendable {
         case startedAt
         case endedAt
         case lastObservedAt
+        case relatedProcessIdentities
+        case identityConfidence
     }
 
     let id: UUID
 
-    let processIdentity: ProcessIdentity
+    /// Current display anchor. The UUID remains the durable logical session ID.
+    var processIdentity: ProcessIdentity
+    var relatedProcessIdentities: [ProcessIdentity]
+    var identityConfidence: SessionIdentityConfidence
     let agentType: AgentType
 
     let startedAt: Date
@@ -28,10 +33,14 @@ struct AgentSession: Identifiable, Codable, Sendable {
         agentType: AgentType,
         startedAt: Date = Date(),
         endedAt: Date? = nil,
-        lastObservedAt: Date? = nil
+        lastObservedAt: Date? = nil,
+        relatedProcessIdentities: [ProcessIdentity]? = nil,
+        identityConfidence: SessionIdentityConfidence = .processAnchor
     ) {
         self.id = id
         self.processIdentity = processIdentity
+        self.relatedProcessIdentities = relatedProcessIdentities ?? [processIdentity]
+        self.identityConfidence = identityConfidence
         self.agentType = agentType
         self.startedAt = startedAt
         self.endedAt = endedAt
@@ -43,6 +52,14 @@ struct AgentSession: Identifiable, Codable, Sendable {
         let startedAt = try container.decode(Date.self, forKey: .startedAt)
         self.id = try container.decode(UUID.self, forKey: .id)
         self.processIdentity = try container.decode(ProcessIdentity.self, forKey: .processIdentity)
+        self.relatedProcessIdentities = try container.decodeIfPresent(
+            [ProcessIdentity].self,
+            forKey: .relatedProcessIdentities
+        ) ?? [self.processIdentity]
+        self.identityConfidence = try container.decodeIfPresent(
+            SessionIdentityConfidence.self,
+            forKey: .identityConfidence
+        ) ?? .processAnchor
         self.agentType = try container.decode(AgentType.self, forKey: .agentType)
         self.startedAt = startedAt
         self.endedAt = try container.decodeIfPresent(Date.self, forKey: .endedAt)

@@ -28,8 +28,10 @@ final class DashboardModel: ObservableObject {
     private var sessionManager: SessionManager?
     private var refreshTask: Task<Void, Never>?
     private var lastUsageScanAt = Date.distantPast
+    private let monitoringIntervalNanoseconds: UInt64
 
-    init() {
+    init(monitoringIntervalNanoseconds: UInt64 = 2_000_000_000) {
+        self.monitoringIntervalNanoseconds = max(1, monitoringIntervalNanoseconds)
         do {
             sessionManager = try SessionManager(repository: JSONSessionRepository())
             sessions = sessionManager?.allSessions ?? []
@@ -43,30 +45,48 @@ final class DashboardModel: ObservableObject {
         sessions.filter(\.isActive)
     }
 
+    var activeSessionDisplayModels: [AgentSessionDisplayModel] {
+        let now = Date.now
+        return activeSessions
+            .map { AgentSessionDisplayModel(session: $0, asOf: now) }
+            .sorted { $0.startedAt == $1.startedAt ? $0.id.uuidString < $1.id.uuidString : $0.startedAt < $1.startedAt }
+    }
+
+    var sessionDisplayModels: [AgentSessionDisplayModel] {
+        let now = Date.now
+        return sessions
+            .map { AgentSessionDisplayModel(session: $0, asOf: now) }
+            .sorted { $0.startedAt > $1.startedAt }
+    }
+
     var completedSessions: [AgentSession] {
         sessions.filter { !$0.isActive }.sorted { $0.startedAt > $1.startedAt }
     }
 
+    var completedSessionDisplayModels: [AgentSessionDisplayModel] {
+        let now = Date.now
+        return completedSessions.map { AgentSessionDisplayModel(session: $0, asOf: now) }
+    }
+
     var activeAgentCount: Int { activeSessions.count }
 
+    var monitoringIntervalDescription: String {
+        let seconds = Double(monitoringIntervalNanoseconds) / 1_000_000_000
+        return String(format: "%.1f SEC INTERVAL", seconds)
+    }
+
     var todayDuration: TimeInterval {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: .now)
-        return sessions.reduce(0) { total, session in
-            let end = session.endedAt ?? session.lastObservedAt
-            guard end >= today else { return total }
-            let start = max(session.startedAt, today)
-            return total + max(0, end.timeIntervalSince(start))
-        }
+        TimeTracker.duration(of: sessions, on: .now)
     }
 
     func start() {
         guard refreshTask == nil else { return }
+        let pollingInterval = monitoringIntervalNanoseconds
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
                 do {
-                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                    try await Task.sleep(nanoseconds: pollingInterval)
                 } catch {
                     break
                 }

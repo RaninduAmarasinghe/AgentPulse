@@ -12,7 +12,7 @@ final class ProcessInspector {
 
         process.arguments = [
             "-axo",
-            "pid=,ppid=,lstart=,comm=,args="
+            "pid=,ppid=,lstart=,tty=,comm=,args="
         ]
 
         let outputPipe = Pipe()
@@ -45,22 +45,23 @@ final class ProcessInspector {
     func parseProcessLine(_ line: String) -> AgentProcess? {
 
         let components = line.split(
-            maxSplits: 8,
+            maxSplits: 9,
             omittingEmptySubsequences: true,
             whereSeparator: { $0.isWhitespace }
         )
 
-        // PID, PPID, five lstart fields, and executable precede the command line.
-        guard components.count >= 8,
+        // PID, PPID, five lstart fields, TTY, and executable precede args.
+        guard components.count >= 9,
               let pid = Int32(components[0]),
               let parentPID = Int32(components[1]) else {
             return nil
         }
 
         let startedAt = components[2...6].joined(separator: " ")
-        let executable = String(components[7])
-        let commandLine = components.count > 8
-            ? components[8...].joined(separator: " ")
+        let terminalValue = String(components[7])
+        let executable = String(components[8])
+        let commandLine = components.count > 9
+            ? components[9...].joined(separator: " ")
             : executable
 
         return AgentProcess(
@@ -68,7 +69,8 @@ final class ProcessInspector {
             parentPID: parentPID,
             startedAt: startedAt,
             executable: executable,
-            commandLine: commandLine
+            commandLine: commandLine,
+            terminal: terminalValue == "??" ? nil : terminalValue
         )
     }
 }

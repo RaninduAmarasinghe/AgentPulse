@@ -35,4 +35,23 @@ struct TimeTracker {
             )
         }
     }
+
+    /// Adds each logical session's overlap with the local calendar day.
+    /// Concurrent independent sessions contribute additively; child processes
+    /// do not, because the detector emits only one session for a process tree.
+    static func duration(
+        of sessions: [AgentSession],
+        on dayContaining: Date = Date(),
+        calendar: Calendar = .current
+    ) -> TimeInterval {
+        let dayStart = calendar.startOfDay(for: dayContaining)
+        let nextDay = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayContaining
+        let windowEnd = min(dayContaining, nextDay)
+
+        return sessions.reduce(0) { total, session in
+            let intervalStart = max(session.startedAt, dayStart)
+            let intervalEnd = min(session.endedAt ?? dayContaining, windowEnd)
+            return total + max(0, intervalEnd.timeIntervalSince(intervalStart))
+        }
+    }
 }

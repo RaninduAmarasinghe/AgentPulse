@@ -85,7 +85,7 @@ struct DashboardView: View {
     private var overview: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                pageHeader("Activity recorder", detail: "LOCAL PROCESS SIGNAL · LIVE")
+                pageHeader("Activity recorder", detail: "LOCAL AGENT SESSIONS · LIVE")
                 metrics.padding(.top, 30)
                 liveSection.padding(.top, 34)
                 recentSection.padding(.top, 34)
@@ -99,7 +99,7 @@ struct DashboardView: View {
 
     private var metrics: some View {
         HStack(spacing: 0) {
-            metric("ACTIVE AGENTS", value: String(format: "%02d", model.activeAgentCount), note: "observed now", tint: model.activeAgentCount > 0 ? green : .white)
+            metric("ACTIVE SESSIONS", value: String(format: "%02d", model.activeAgentCount), note: "observed now", tint: model.activeAgentCount > 0 ? green : .white)
             metric("TIME TODAY", value: formatDuration(model.todayDuration), note: "tracked locally", tint: .white)
             metric("CODEX LOGS", value: formatTokenCount(model.codexLogCount), note: "local session files", tint: .white)
             metric("TOKENS LOGGED", value: formatTokenCount(model.codexUsage.totalTokens), note: "Codex cumulative", tint: amber)
@@ -116,17 +116,17 @@ struct DashboardView: View {
             Text(note).font(.system(size: 10)).foregroundStyle(secondary.opacity(0.85))
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18)
-        .overlay(alignment: .leading) { if title != "ACTIVE AGENTS" { Rectangle().fill(rule).frame(width: 1).padding(.vertical, 3) } }
+        .overlay(alignment: .leading) { if title != "ACTIVE SESSIONS" { Rectangle().fill(rule).frame(width: 1).padding(.vertical, 3) } }
     }
 
     private var liveSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            sectionHeading("Live signal", trailing: model.isScanning ? "SCANNING" : "2 SEC INTERVAL")
+            sectionHeading("Live signal", trailing: model.isScanning ? "SCANNING" : model.monitoringIntervalDescription)
             if model.activeSessions.isEmpty {
                 HStack(spacing: 14) {
                     Image(systemName: "waveform.path").font(.system(size: 20, weight: .light)).foregroundStyle(secondary).frame(width: 42, height: 42).background(panel)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(model.lastScanAt == nil ? "Listening for agent processes" : "No active agent processes").font(.system(size: 13, weight: .medium))
+                        Text(model.lastScanAt == nil ? "Listening for agent sessions" : "No active agent sessions").font(.system(size: 13, weight: .medium))
                         Text("Codex and Claude Code activity appears here when detected.").font(.system(size: 11)).foregroundStyle(secondary)
                     }
                     Spacer()
@@ -137,9 +137,9 @@ struct DashboardView: View {
                 .padding(16).background(panel.opacity(0.55), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).stroke(rule, lineWidth: 1))
             } else {
                 VStack(spacing: 0) {
-                    ForEach(model.activeSessions) { session in
+                    ForEach(model.activeSessionDisplayModels) { session in
                         SessionRow(session: session, active: true, amber: amber, green: green, secondary: secondary)
-                        if session.id != model.activeSessions.last?.id { Rectangle().fill(rule).frame(height: 1).padding(.leading, 48) }
+                        if session.id != model.activeSessionDisplayModels.last?.id { Rectangle().fill(rule).frame(height: 1).padding(.leading, 48) }
                     }
                 }
             }
@@ -153,9 +153,9 @@ struct DashboardView: View {
                 Text("Completed sessions will be added to the local log.").font(.system(size: 11)).foregroundStyle(secondary).padding(.vertical, 9)
             } else {
                 VStack(spacing: 0) {
-                    ForEach(model.completedSessions.prefix(5)) { session in
+                    ForEach(model.completedSessionDisplayModels.prefix(5)) { session in
                         SessionRow(session: session, active: false, amber: amber, green: green, secondary: secondary)
-                        if session.id != model.completedSessions.prefix(5).last?.id { Rectangle().fill(rule).frame(height: 1).padding(.leading, 48) }
+                        if session.id != model.completedSessionDisplayModels.prefix(5).last?.id { Rectangle().fill(rule).frame(height: 1).padding(.leading, 48) }
                     }
                 }
             }
@@ -165,21 +165,20 @@ struct DashboardView: View {
     private var sessionsPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                pageHeader("Session log", detail: "PROCESS IDENTITY · START · DURATION")
+                pageHeader("Session log", detail: "AGENT · START · SESSION DURATION")
                 if model.sessions.isEmpty {
                     emptyPage("No sessions recorded yet", detail: "Detected agent sessions are saved locally as they start and end.")
                 } else {
                     VStack(spacing: 0) {
                         HStack {
-                            columnTitle("AGENT", width: 170); columnTitle("STARTED", width: 170)
-                            columnTitle("DURATION", width: 120); columnTitle("PROCESS", width: 90); Spacer()
+                            columnTitle("AGENT", width: 170); columnTitle("STARTED", width: 190)
+                            columnTitle("DURATION", width: 120); Spacer()
                         }.padding(.horizontal, 14).padding(.vertical, 11).background(panel)
-                        ForEach(model.sessions.sorted { $0.startedAt > $1.startedAt }) { session in
+                        ForEach(model.sessionDisplayModels) { session in
                             HStack {
-                                HStack(spacing: 8) { Circle().fill(session.isActive ? green : secondary.opacity(0.6)).frame(width: 6, height: 6); Text(session.agentType.rawValue).font(.system(size: 12, weight: .medium)) }.frame(width: 170, alignment: .leading)
-                                Text(session.startedAt.formatted(date: .abbreviated, time: .shortened)).frame(width: 170, alignment: .leading)
-                                Text(formatDuration(session.duration)).foregroundStyle(amber).frame(width: 120, alignment: .leading)
-                                Text("PID \(session.processIdentity.pid)").frame(width: 90, alignment: .leading)
+                                HStack(spacing: 8) { Circle().fill(session.isActive ? green : secondary.opacity(0.6)).frame(width: 6, height: 6); Text(session.agentName).font(.system(size: 12, weight: .medium)) }.frame(width: 170, alignment: .leading)
+                                Text(session.startedAt.formatted(date: .abbreviated, time: .shortened)).frame(width: 190, alignment: .leading)
+                                Text(session.durationLabel).foregroundStyle(amber).frame(width: 120, alignment: .leading)
                                 Spacer()
                                 Text(session.isActive ? "ACTIVE" : "ENDED").font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(0.6).foregroundStyle(session.isActive ? green : secondary)
                             }
@@ -292,7 +291,7 @@ struct DashboardView: View {
 }
 
 private struct SessionRow: View {
-    let session: AgentSession
+    let session: AgentSessionDisplayModel
     let active: Bool
     let amber: Color
     let green: Color
@@ -300,18 +299,18 @@ private struct SessionRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: session.agentType == .codex ? "chevron.left.forwardslash.chevron.right" : "terminal")
+            Image(systemName: session.agentName == AgentType.codex.rawValue ? "chevron.left.forwardslash.chevron.right" : "terminal")
                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(active ? green : amber).frame(width: 34, height: 34)
                 .background((active ? green : amber).opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 7) {
-                    Text(session.agentType.rawValue).font(.system(size: 12, weight: .semibold))
+                    Text(session.agentName).font(.system(size: 12, weight: .semibold))
                     if active { Circle().fill(green).frame(width: 5, height: 5); Text("ACTIVE").font(.system(size: 8, weight: .semibold, design: .monospaced)).tracking(0.6).foregroundStyle(green) }
                 }
-                Text("PID \(session.processIdentity.pid)  ·  \(session.startedAt.formatted(date: .omitted, time: .shortened))").font(.system(size: 10, design: .monospaced)).foregroundStyle(secondary)
+                Text(active ? session.statusLabel : "Started \(session.startedAt.formatted(date: .omitted, time: .shortened))").font(.system(size: 10, design: .monospaced)).foregroundStyle(secondary)
             }
             Spacer()
-            Text(formatDuration(session.duration)).font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(active ? amber : Color.white.opacity(0.85)).monospacedDigit()
+            Text(session.durationLabel).font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(active ? amber : Color.white.opacity(0.85)).monospacedDigit()
         }
         .padding(.horizontal, 14).frame(height: 60).contentShape(Rectangle()).accessibilityElement(children: .combine)
     }

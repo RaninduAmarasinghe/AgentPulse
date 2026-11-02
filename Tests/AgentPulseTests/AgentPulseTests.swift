@@ -61,14 +61,16 @@ private func process(
     parent: Int32,
     executable: String,
     command: String = "",
-    startedAt: String = "Mon Nov 1 10:00:00 2026"
+    startedAt: String = "Mon Nov 1 10:00:00 2026",
+    terminal: String? = nil
 ) -> AgentProcess {
     AgentProcess(
         pid: pid,
         parentPID: parent,
         startedAt: startedAt,
         executable: executable,
-        commandLine: command
+        commandLine: command,
+        terminal: terminal
     )
 }
 
@@ -110,6 +112,71 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
     #expect(results.first?.agentType == .claude)
 }
 
+@Test func detectsSameTypeProcessTreeAsOneInstanceAndKeepsSeparateLaunches() {
+    let root = process(100, parent: 1, executable: "/usr/local/bin/codex")
+    let child = process(101, parent: 100, executable: "/usr/local/bin/codex")
+    let grandchild = process(102, parent: 101, executable: "/usr/local/bin/codex")
+    let second = process(200, parent: 1, executable: "/usr/local/bin/codex")
+    let third = process(300, parent: 1, executable: "/usr/local/bin/codex")
+
+    let results = AgentDetector().detectAgents(in: [root, child, grandchild, second, third])
+
+    #expect(results.map(\.process.pid) == [100, 200, 300])
+    #expect(results[0].relatedProcessIdentities.map(\.pid) == [100, 101, 102])
+}
+
+@Test func ignoresPersistentCodexAppServerProcesses() {
+    let results = AgentDetector().detectAgents(in: [
+        process(
+            110, parent: 1, executable: "/opt/homebrew/li",
+            command: "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex app-server --listen unix://"
+        ),
+        process(
+            111, parent: 1, executable: "/opt/homebrew/li",
+            command: "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex app-server daemon pid-update-loop"
+        ),
+    ])
+
+    #expect(results.isEmpty)
+}
+
+@Test func detectsThreeIndependentClaudeSessionsAndMixedAgents() {
+    let results = AgentDetector().detectAgents(in: [
+        process(201, parent: 1, executable: "/usr/local/bin/claude"),
+        process(202, parent: 1, executable: "/usr/local/bin/claude"),
+        process(203, parent: 1, executable: "/usr/local/bin/claude"),
+        process(204, parent: 1, executable: "/usr/local/bin/codex"),
+    ])
+
+    #expect(results.count == 4)
+    #expect(results.filter { $0.agentType == .claude }.count == 3)
+    #expect(results.filter { $0.agentType == .codex }.count == 1)
+}
+
+@Test func truncatedExecutableFallsBackToCommandExecutableToken() {
+    let results = AgentDetector().detectAgents(in: [
+        process(
+            400, parent: 1, executable: "/opt/homebrew/li",
+            command: "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex",
+            terminal: "ttys015"
+        )
+    ])
+
+    #expect(results.map(\.agentType) == [.codex])
+    #expect(results.map(\.process.pid) == [400])
+}
+
+@Test func unrelatedNodeArgumentsDoNotCreateCodexSessions() {
+    let results = AgentDetector().detectAgents(in: [
+        process(
+            401, parent: 1, executable: "/usr/local/bin/node",
+            command: "node app.js --description /codex/helper.js"
+        )
+    ])
+
+    #expect(results.isEmpty)
+}
+
 @Test func processStartTimeDistinguishesReusedPID() {
     let first = process(
         500, parent: 1, executable: "/opt/homebrew/bin/codex", startedAt: "Mon Nov 1 10:00:00 2026")
@@ -124,7 +191,7 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
 @Test func parsesValidProcessLine() {
     let inspector = ProcessInspector()
     let parsed = inspector.parseProcessLine(
-        "  123  1 Mon Nov 1 10:00:00 2026 /usr/bin/codex /usr/bin/codex"
+        "  123  1 Mon Nov 1 10:00:00 2026 ttys001 /usr/bin/codex /usr/bin/codex"
     )
 
     #expect(parsed?.pid == 123)
@@ -132,6 +199,7 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
     #expect(parsed?.startedAt == "Mon Nov 1 10:00:00 2026")
     #expect(parsed?.executable == "/usr/bin/codex")
     #expect(parsed?.commandLine == "/usr/bin/codex")
+    #expect(parsed?.terminal == "ttys001")
 }
 
 @Test func rejectsMalformedProcessLines() {
@@ -145,12 +213,28 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
 @Test func preservesSpacesInCommandLine() {
     let inspector = ProcessInspector()
     let parsed = inspector.parseProcessLine(
-        "  456  1 Mon Nov 1 10:00:00 2026 /usr/bin/node node /path/to/agent.js --label \"my agent\""
+        "  456  1 Mon Nov 1 10:00:00 2026 ttys002 /usr/bin/node node /path/to/agent.js --label \"my agent\""
     )
 
     #expect(parsed?.executable == "/usr/bin/node")
     #expect(parsed?.commandLine == "node /path/to/agent.js --label \"my agent\"")
+    #expect(parsed?.terminal == "ttys002")
 }
+
+@Test func parsesProcessStartTimeIntoDate() throws {
+    let parsed = try #require(
+        process(457, parent: 1, executable: "/usr/bin/codex",
+                startedAt: "Sun Nov 1 10:00:00 2026").startedAtDate
+    )
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = .current
+    formatter.dateFormat = "MMM d HH:mm:ss yyyy"
+    let expected = try #require(formatter.date(from: "Nov 1 10:00:00 2026"))
+
+    #expect(parsed == expected)
+}
+
 @Test func agentSessionCanBeEncodedAndDecoded() throws {
 
     let identity = ProcessIdentity(
@@ -181,6 +265,46 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
     #expect(restored.processIdentity == original.processIdentity)
     #expect(restored.startedAt == original.startedAt)
     #expect(restored.endedAt == nil)
+}
+
+@Test func sessionDisplayModelUsesAgentLanguageAndTimestampDuration() {
+    let startedAt = Date(timeIntervalSince1970: 1_800_000_000)
+    let session = AgentSession(
+        processIdentity: ProcessIdentity(
+            pid: 88_413, startedAt: "Sun Nov 1 10:00:00 2026", executable: "/private/codex"),
+        agentType: .codex,
+        startedAt: startedAt
+    )
+
+    let display = AgentSessionDisplayModel(session: session, asOf: startedAt.addingTimeInterval(905))
+
+    #expect(display.agentName == "Codex")
+    #expect(display.statusLabel == "Active session")
+    #expect(display.durationLabel == "15:05")
+}
+
+@Test func agentSessionDecodesLegacyPersistenceWithoutLogicalIdentityFields() throws {
+    let original = AgentSession(
+        processIdentity: ProcessIdentity(
+            pid: 124, startedAt: "Sun Nov 1 10:00:00 2026", executable: "/usr/bin/codex"),
+        agentType: .codex,
+        startedAt: Date(timeIntervalSince1970: 1_800_000_000)
+    )
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    let encoded = try encoder.encode(original)
+    var object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    object.removeValue(forKey: "relatedProcessIdentities")
+    object.removeValue(forKey: "identityConfidence")
+    let legacyData = try JSONSerialization.data(withJSONObject: object)
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+
+    let restored = try decoder.decode(AgentSession.self, from: legacyData)
+
+    #expect(restored.id == original.id)
+    #expect(restored.relatedProcessIdentities == [original.processIdentity])
+    #expect(restored.identityConfidence == .processAnchor)
 }
 
 
@@ -226,7 +350,8 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
     #expect(repository.sessions[0].isActive)
     #expect(repository.sessions[0].lastObservedAt == firstScan)
 
-    _ = try manager.synchronize(with: [process], at: secondScan)
+    let repeatedScanEvents = try manager.synchronize(with: [process], at: secondScan)
+    #expect(repeatedScanEvents.isEmpty)
     #expect(repository.sessions[0].lastObservedAt == secondScan)
     #expect(repository.saveCount == 2)
 
@@ -234,6 +359,144 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
     #expect(endEvents.count == 1)
     #expect(repository.sessions[0].endedAt == secondScan.addingTimeInterval(2))
     #expect(repository.saveCount == 3)
+}
+
+@Test func sessionManagerCarriesLogicalIdentityAcrossRootAndChildExit() throws {
+    let repository = MemorySessionRepository()
+    let manager = try SessionManager(repository: repository)
+    let root = process(600, parent: 1, executable: "/usr/bin/codex")
+    let child = process(601, parent: 600, executable: "/usr/bin/codex")
+    let detector = AgentDetector()
+    let firstScan = detector.detectAgents(in: [root, child])
+    let initialEvents = try manager.synchronize(
+        with: firstScan, at: Date(timeIntervalSince1970: 1_800_000_000))
+    let sessionID = try #require(manager.currentSessions.first?.id)
+
+    // The child ends; the same logical session remains represented by its root.
+    let childEnded = detector.detectAgents(in: [root])
+    let childEndEvents = try manager.synchronize(
+        with: childEnded, at: Date(timeIntervalSince1970: 1_800_000_002))
+    #expect(initialEvents.count == 1)
+    #expect(childEndEvents.isEmpty)
+    #expect(manager.currentSessions.first?.id == sessionID)
+
+    // If the root ends first, the already-observed child keeps the same session.
+    let rootEnded = detector.detectAgents(in: [process(601, parent: 1, executable: "/usr/bin/codex")])
+    let rootEndEvents = try manager.synchronize(
+        with: rootEnded, at: Date(timeIntervalSince1970: 1_800_000_004))
+    #expect(rootEndEvents.isEmpty)
+    #expect(manager.currentSessions.first?.id == sessionID)
+
+    let ended = try manager.synchronize(
+        with: [], at: Date(timeIntervalSince1970: 1_800_000_006))
+    let repeatedEmptyScan = try manager.synchronize(
+        with: [], at: Date(timeIntervalSince1970: 1_800_000_008))
+    #expect(ended.count == 1)
+    #expect(repeatedEmptyScan.isEmpty)
+    #expect(manager.completedSessions.first?.id == sessionID)
+}
+
+@Test func sessionManagerResumesPersistedLogicalSessionAfterRestart() throws {
+    let identity = ProcessIdentity(
+        pid: 700, startedAt: "Mon Nov 1 10:00:00 2026", executable: "/usr/bin/codex")
+    let sessionID = UUID()
+    let startedAt = Date(timeIntervalSince1970: 1_800_000_000)
+    let observedAt = startedAt.addingTimeInterval(30)
+    let repository = MemorySessionRepository(sessions: [
+        AgentSession(
+            id: sessionID, processIdentity: identity, agentType: .codex,
+            startedAt: startedAt, lastObservedAt: observedAt)
+    ])
+    let manager = try SessionManager(repository: repository)
+    let detected = DetectedAgentProcess(
+        agentType: .codex,
+        process: process(700, parent: 1, executable: "/usr/bin/codex",
+                         startedAt: "Mon Nov 1 10:00:00 2026")
+    )
+
+    let events = try manager.synchronize(
+        with: [detected], at: Date(timeIntervalSince1970: 1_800_000_100))
+
+    #expect(events.isEmpty)
+    #expect(manager.currentSessions.count == 1)
+    #expect(manager.currentSessions[0].id == sessionID)
+    #expect(manager.currentSessions[0].startedAt == startedAt)
+}
+
+@Test func restartMergesLegacyActiveProcessRecordsIntoOneLogicalSession() throws {
+    let root = process(710, parent: 1, executable: "/usr/bin/codex", startedAt: "root start")
+    let child = process(711, parent: 710, executable: "/usr/bin/codex", startedAt: "child start")
+    let rootIdentity = DetectedAgentProcess(agentType: .codex, process: root).id
+    let childIdentity = DetectedAgentProcess(agentType: .codex, process: child).id
+    let firstStart = Date(timeIntervalSince1970: 1_800_000_000)
+    let lastObserved = firstStart.addingTimeInterval(20)
+    let primaryID = UUID()
+    let repository = MemorySessionRepository(sessions: [
+        AgentSession(
+            id: primaryID, processIdentity: rootIdentity, agentType: .codex,
+            startedAt: firstStart, lastObservedAt: lastObserved),
+        AgentSession(
+            processIdentity: childIdentity, agentType: .codex,
+            startedAt: firstStart.addingTimeInterval(2), lastObservedAt: lastObserved),
+    ])
+    let manager = try SessionManager(repository: repository)
+
+    _ = try manager.synchronize(
+        with: AgentDetector().detectAgents(in: [root, child]),
+        at: firstStart.addingTimeInterval(30)
+    )
+
+    #expect(manager.currentSessions.count == 1)
+    #expect(manager.currentSessions[0].id == primaryID)
+    #expect(manager.currentSessions[0].relatedProcessIdentities.count == 2)
+    #expect(manager.completedSessions.isEmpty)
+}
+
+@Test func sessionManagerDoesNotReconnectReusedPID() throws {
+    let repository = MemorySessionRepository()
+    let manager = try SessionManager(repository: repository)
+    let first = DetectedAgentProcess(
+        agentType: .codex,
+        process: process(800, parent: 1, executable: "/usr/bin/codex", startedAt: "old start")
+    )
+    _ = try manager.synchronize(with: [first], at: Date(timeIntervalSince1970: 1_800_000_000))
+    let oldID = try #require(manager.currentSessions.first?.id)
+    _ = try manager.synchronize(with: [], at: Date(timeIntervalSince1970: 1_800_000_010))
+
+    let replacement = DetectedAgentProcess(
+        agentType: .codex,
+        process: process(800, parent: 1, executable: "/usr/bin/codex", startedAt: "new start")
+    )
+    let events = try manager.synchronize(
+        with: [replacement], at: Date(timeIntervalSince1970: 1_800_000_020))
+
+    #expect(events.count == 1)
+    #expect(manager.currentSessions.first?.id != oldID)
+}
+
+@Test func timeTrackerClampsSessionsToLocalDayAndAddsConcurrentSessions() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+    let todayStart = Date(timeIntervalSince1970: 1_800_000_000)
+    let dayStart = calendar.startOfDay(for: todayStart)
+    let startPreviousDay = dayStart.addingTimeInterval(-3_600)
+    let firstEnd = dayStart.addingTimeInterval(7_200)
+    let secondStart = dayStart.addingTimeInterval(3_600)
+    let secondEnd = dayStart.addingTimeInterval(14_400)
+    let sessions = [
+        AgentSession(
+            processIdentity: ProcessIdentity(pid: 901, startedAt: "a", executable: "/codex"),
+            agentType: .codex, startedAt: startPreviousDay, endedAt: firstEnd),
+        AgentSession(
+            processIdentity: ProcessIdentity(pid: 902, startedAt: "b", executable: "/claude"),
+            agentType: .claude, startedAt: secondStart, endedAt: secondEnd),
+    ]
+
+    let total = TimeTracker.duration(
+        of: sessions, on: dayStart.addingTimeInterval(18_000), calendar: calendar)
+
+    // 2 hours from the overnight session plus 3 concurrent hours.
+    #expect(total == 18_000)
 }
 
 
