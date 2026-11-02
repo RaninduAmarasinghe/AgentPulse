@@ -5,31 +5,22 @@ struct MenuBarView: View {
     @ObservedObject var model: DashboardModel
     @Environment(\.openWindow) private var openWindow
 
-    private let amber = Color(red: 0.95, green: 0.66, blue: 0.31)
     private let green = Color(red: 0.40, green: 0.83, blue: 0.61)
     private let secondary = Color(red: 0.58, green: 0.64, blue: 0.67)
+    private let amber = Color(red: 0.95, green: 0.66, blue: 0.31)
     private let rule = Color.white.opacity(0.10)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-
-            SignalTrace(
-                active: model.activeAgentCount > 0,
-                color: model.activeAgentCount > 0 ? green : secondary.opacity(0.65)
-            )
-            .frame(height: 34)
-            .padding(.bottom, 13)
-
             Rectangle().fill(rule).frame(height: 1)
-            activeSessionList
             summary
             openRecorderButton
             footer
             quitButton
         }
         .padding(16)
-        .frame(width: 320)
+        .frame(width: 280)
         .background(Color(red: 0.055, green: 0.067, blue: 0.078))
         .preferredColorScheme(.dark)
         .task { model.start() }
@@ -48,79 +39,18 @@ struct MenuBarView: View {
             }
             Spacer()
             Image(systemName: "waveform.path.ecg")
-                .font(.system(size: 19, weight: .medium))
+                .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(amber)
                 .accessibilityHidden(true)
         }
         .padding(.bottom, 12)
     }
 
-    @ViewBuilder private var activeSessionList: some View {
-        let sessions = model.activeSessionDisplayModels
-        if sessions.isEmpty {
-            HStack(spacing: 10) {
-                Image(systemName: "ear")
-                    .font(.system(size: 14))
-                    .foregroundStyle(secondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(model.lastScanAt == nil ? "Starting monitor" : "Standing by")
-                        .font(.system(size: 12, weight: .medium))
-                    Text("Codex and Claude Code are checked locally.")
-                        .font(.system(size: 10))
-                        .foregroundStyle(secondary)
-                }
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 17)
-        } else {
-            ScrollView(.vertical) {
-                LazyVStack(spacing: 0) {
-                    ForEach(sessions) { session in
-                        activeSessionRow(session)
-                        if session.id != sessions.last?.id {
-                            Rectangle().fill(rule).frame(height: 1).padding(.leading, 15)
-                        }
-                    }
-                }
-            }
-            .frame(height: min(CGFloat(sessions.count) * 54, 216))
-            .accessibilityLabel("Active agent sessions")
-        }
-    }
-
-    private func activeSessionRow(_ session: AgentSessionDisplayModel) -> some View {
-        HStack(spacing: 9) {
-            Circle()
-                .fill(green)
-                .frame(width: 6, height: 6)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(session.agentName)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white)
-                Text(session.statusLabel)
-                    .font(.system(size: 10))
-                    .foregroundStyle(secondary)
-            }
-            Spacer(minLength: 8)
-            Text(session.durationLabel)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(amber)
-                .monospacedDigit()
-        }
-        .padding(.horizontal, 2)
-        .frame(height: 54)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
-
     private var summary: some View {
         HStack(spacing: 14) {
-            stat("TODAY", value: formatDuration(model.todayDuration))
+            stat("ACTIVE SESSIONS", value: "\(model.activeAgentCount)")
             Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: 26)
-            stat("CODEX TOKENS", value: formatTokenCount(model.codexUsage.totalTokens))
+            stat("TOKENS TODAY", value: model.codexUsageToday.map { formatTokenCount($0.totalTokens) } ?? "—")
         }
         .padding(.vertical, 11)
         .overlay(alignment: .top) { Rectangle().fill(rule).frame(height: 1) }
@@ -129,9 +59,10 @@ struct MenuBarView: View {
     private var openRecorderButton: some View {
         Button {
             openWindow(id: "dashboard")
+            NSApplication.shared.activate(ignoringOtherApps: true)
         } label: {
             HStack {
-                Text("Open activity recorder")
+                Text("Open AgentPulse")
                 Spacer()
                 Image(systemName: "arrow.up.right")
                     .font(.system(size: 10, weight: .semibold))

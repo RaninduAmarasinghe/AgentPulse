@@ -603,6 +603,76 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
             ))
 }
 
+@Test func codexDailyUsageUsesOnlyTimestampedEventDeltasFromRequestedDay() throws {
+    let contents =
+        #"{"timestamp":"2026-11-01T23:59:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":90,"total_tokens":90}}}}"#
+        + "\n"
+        + #"{"timestamp":"2026-11-02T00:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":190,"total_tokens":190},"last_token_usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}}"#
+        + "\n"
+        + #"{"timestamp":"2026-11-02T10:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":230,"total_tokens":230},"last_token_usage":{"input_tokens":40,"output_tokens":5,"total_tokens":45}}}}"#
+    let url = try temporaryJSONL(contents)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    let day = ISO8601DateFormatter().date(from: "2026-11-02T12:00:00Z")!
+
+    let usage = try CodexUsageParser().parseDailyUsage(fileAt: url, on: day, calendar: calendar)
+
+    #expect(usage == TokenUsage(inputTokens: 50, outputTokens: 7, totalTokens: 57))
+}
+
+@Test func codexDailyUsageIsUnavailableWhenLogsHaveNoEventsForThatDay() throws {
+    let contents = #"{"timestamp":"2026-11-01T23:59:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":90,"total_tokens":90}}}}"#
+    let url = try temporaryJSONL(contents)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    let day = ISO8601DateFormatter().date(from: "2026-11-02T12:00:00Z")!
+
+    #expect(try CodexUsageParser().parseDailyUsage(fileAt: url, on: day, calendar: calendar) == nil)
+}
+
+@Test func usageAnalyticsFiltersByLocalCalendarDayAndDeduplicatesEventIDs() {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 5 * 60 * 60 + 30 * 60)!
+    let date = ISO8601DateFormatter().date(from: "2026-11-02T19:00:00Z")!
+    let event = UsageEvent(id: "same", date: date, provider: "Codex", model: "m", project: "/work/app", usage: TokenUsage(inputTokens: 8, outputTokens: 2, totalTokens: 10))
+    let analytics = UsageAnalytics(events: [event, event], pricing: ModelPricingService(rates: [:]), calendar: calendar)
+    let now = ISO8601DateFormatter().date(from: "2026-11-02T20:00:00Z")!
+    let filtered = analytics.filtered(range: .today, now: now, customStart: now, customEnd: now)
+
+    #expect(filtered.count == 1)
+    #expect(analytics.total(filtered).totalTokens == 10)
+    #expect(analytics.filtered(range: .yesterday, now: now, customStart: now, customEnd: now).isEmpty)
+}
+
+@Test func usageAnalyticsGroupsModelsProjectsAndDailyTrend() {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    let day1 = ISO8601DateFormatter().date(from: "2026-11-01T10:00:00Z")!
+    let day2 = ISO8601DateFormatter().date(from: "2026-11-02T10:00:00Z")!
+    let events = [
+        UsageEvent(id: "a", date: day1, provider: "Codex", model: "m1", project: "/work/a", usage: TokenUsage(inputTokens: 4, totalTokens: 4)),
+        UsageEvent(id: "b", date: day2, provider: "Codex", model: nil, project: nil, usage: TokenUsage(outputTokens: 6, totalTokens: 6)),
+    ]
+    let analytics = UsageAnalytics(events: events, pricing: ModelPricingService(rates: [:]), calendar: calendar)
+
+    #expect(analytics.models(events).first?.name == "Unknown model")
+    #expect(analytics.projects(events).contains(where: { $0.name == "a" }))
+    #expect(analytics.projects(events).contains(where: { $0.name == "Unassigned" }))
+    let daily = analytics.daily(events, from: day1, through: day2)
+    #expect(daily.count == 2)
+    #expect(daily.map(\.usage.totalTokens) == [4, 6])
+}
+
+@Test func modelPricingUsesCachedRateAndKeepsMissingPricesUnavailable() {
+    let pricing = ModelPricingService(rates: ["known": ModelRates(inputPerMillion: 2, outputPerMillion: 10, cachedInputPerMillion: 0.5, currency: "USD", source: "test fixture")])
+    let usage = TokenUsage(inputTokens: 1_000_000, cachedInputTokens: 400_000, outputTokens: 100_000, totalTokens: 1_100_000)
+
+    #expect(pricing.estimate(usage: usage, model: "known") == 2.4)
+    #expect(pricing.estimate(usage: usage, model: "unknown") == nil)
+}
+
 @Test func codexUsageParserIgnoresOtherRecordsAndMalformedLines() {
     let contents =
         #"not json"# + "\n"

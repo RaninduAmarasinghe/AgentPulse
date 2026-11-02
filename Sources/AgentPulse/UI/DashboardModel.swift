@@ -3,7 +3,7 @@ import Combine
 
 struct CodexUsageSnapshot: Sendable {
     let fileCount: Int
-    let usage: TokenUsage
+    let events: [UsageEvent]
 }
 
 @MainActor
@@ -19,6 +19,13 @@ final class DashboardModel: ObservableObject {
     @Published var selectedSection: Section = .overview
     @Published var sessions: [AgentSession] = []
     @Published var codexUsage = TokenUsage()
+    @Published var codexUsageToday: TokenUsage?
+    @Published var usageEvents: [UsageEvent] = []
+    @Published var usageRange: UsageDateRange = .last30Days
+    @Published var customStart = Calendar.current.date(byAdding: .day, value: -29, to: .now) ?? .now
+    @Published var customEnd = Date.now
+    @Published var costTrend = false
+    @Published var selectedHeatmapDate: Date?
     @Published var codexLogCount = 0
     @Published var lastScanAt: Date?
     @Published var isScanning = false
@@ -28,6 +35,7 @@ final class DashboardModel: ObservableObject {
     private var sessionManager: SessionManager?
     private var refreshTask: Task<Void, Never>?
     private var lastUsageScanAt = Date.distantPast
+    private let codexUsageCache = CodexUsageCache()
     private let monitoringIntervalNanoseconds: UInt64
 
     init(monitoringIntervalNanoseconds: UInt64 = 2_000_000_000) {
@@ -79,6 +87,27 @@ final class DashboardModel: ObservableObject {
         TimeTracker.duration(of: sessions, on: .now)
     }
 
+    var analytics: UsageAnalytics { UsageAnalytics(events: usageEvents, pricing: ModelPricingService(rates: [:]), calendar: .current) }
+    var selectedUsageEvents: [UsageEvent] { analytics.filtered(range: usageRange, now: .now, customStart: customStart, customEnd: customEnd) }
+    var selectedUsage: TokenUsage { analytics.total(selectedUsageEvents) }
+    var heatmapDays: [DailyUsage] {
+        let calendar = Calendar.current
+        let end = calendar.startOfDay(for: .now)
+        let weekdayOffset = (calendar.component(.weekday, from: end) - calendar.firstWeekday + 7) % 7
+        let currentWeek = calendar.date(byAdding: .day, value: -weekdayOffset, to: end) ?? end
+        let start = calendar.date(byAdding: .day, value: -84, to: currentWeek) ?? currentWeek
+        return analytics.daily(selectedUsageEvents, from: start, through: end)
+    }
+    var trendDays: [DailyUsage] {
+        let calendar = Calendar.current, now = Date.now
+        let bounds = usageRange == .custom
+            ? (calendar.startOfDay(for: customStart), calendar.startOfDay(for: customEnd))
+            : usageRange.bounds(now: now, calendar: calendar)
+        let end = bounds.map { calendar.date(byAdding: .day, value: -1, to: $0.1)! } ?? calendar.startOfDay(for: now)
+        let start = bounds?.0 ?? calendar.date(byAdding: .day, value: -89, to: end)!
+        return analytics.daily(selectedUsageEvents, from: start, through: end)
+    }
+
     func start() {
         guard refreshTask == nil else { return }
         let pollingInterval = monitoringIntervalNanoseconds
@@ -122,16 +151,16 @@ final class DashboardModel: ObservableObject {
         guard Date.now.timeIntervalSince(lastUsageScanAt) >= 30 else { return }
         lastUsageScanAt = .now
         do {
+            let usageCache = codexUsageCache
             let snapshot = try await Task.detached(priority: .utility) {
                 let files = try CodexSessionFileDiscovery().discover()
-                let parser = CodexUsageParser()
-                var usage = TokenUsage()
-                for file in files {
-                    usage.add(try parser.parse(fileAt: file))
-                }
-                return CodexUsageSnapshot(fileCount: files.count, usage: usage)
+                let events = try usageCache.load(files: files)
+                return CodexUsageSnapshot(fileCount: files.count, events: events)
             }.value
-            codexUsage = snapshot.usage
+            usageEvents = snapshot.events
+            codexUsage = analytics.total(snapshot.events)
+            let todayEvents = snapshot.events.filter { Calendar.current.isDateInToday($0.date) }
+            codexUsageToday = todayEvents.isEmpty ? nil : analytics.total(todayEvents)
             codexLogCount = snapshot.fileCount
         } catch {
             persistenceNotice = "Codex usage logs could not be read. Session monitoring is still active."

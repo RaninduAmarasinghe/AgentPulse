@@ -18,7 +18,7 @@ struct AgentPulseApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        WindowGroup("AgentPulse", id: "dashboard") {
+        Window("AgentPulse", id: "dashboard") {
             DashboardView(model: model)
                 .frame(minWidth: 820, minHeight: 580)
         }
