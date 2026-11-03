@@ -13,15 +13,22 @@ struct AgentPulseApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("AgentPulse", systemImage: "waveform.path.ecg") {
+        MenuBarExtra {
             MenuBarView(model: model)
+        } label: {
+            // Keep the status item optically square, even when the menu bar
+            // changes its vertical metrics between display modes.
+            Image(systemName: "waveform.path.ecg")
+                .imageScale(.medium)
+                .frame(width: 18, height: 18)
+                .accessibilityLabel("AgentPulse")
         }
         .menuBarExtraStyle(.window)
 
         Window("AgentPulse", id: "dashboard") {
             DashboardView(model: model)
-                .frame(minWidth: 820, minHeight: 580)
+                .frame(minWidth: 660, minHeight: 500)
         }
-        .defaultSize(width: 980, height: 680)
+        .defaultSize(width: 1080, height: 760)
     }
 }

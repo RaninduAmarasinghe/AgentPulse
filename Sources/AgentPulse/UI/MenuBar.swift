@@ -2,240 +2,194 @@ import AppKit
 import SwiftUI
 import Charts
 
+/// A compact analytics companion to the full Usage page, backed by the same
+/// DashboardModel and UsageAnalytics pipeline.
 struct MenuBarView: View {
     @ObservedObject var model: DashboardModel
     @Environment(\.openWindow) private var openWindow
-    @State private var range: UsageDateRange = .today
-    @State private var showCost = false
 
-    private let panel = Color(red: 0.064, green: 0.075, blue: 0.091)
-    private let cardFill = Color.white.opacity(0.055)
-    private let line = Color.white.opacity(0.11)
-    private let muted = Color(red: 0.59, green: 0.64, blue: 0.70)
-    private let blue = Color(red: 0.36, green: 0.64, blue: 0.97)
+    private let panelShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+    private let rowShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    private let quiet = Color.secondary
     private let green = Color(red: 0.32, green: 0.80, blue: 0.56)
+    private let blue = Color(red: 0.36, green: 0.64, blue: 0.97)
 
-    private var analytics: UsageAnalytics { model.analytics }
-    private var events: [UsageEvent] {
-        analytics.filtered(range: range, now: .now, customStart: model.customStart, customEnd: model.customEnd)
+    private var events: [UsageEvent] { model.selectedUsageEvents }
+    private var usage: TokenUsage { model.selectedUsage }
+    private var recentSessions: [AgentSessionDisplayModel] { Array(model.sessionDisplayModels.prefix(4)) }
+    private var calendar: Calendar { .current }
+    private var heatmapDays: [DailyUsage] {
+        let end = calendar.startOfDay(for: .now)
+        let start = calendar.date(byAdding: .day, value: -90, to: end) ?? end
+        return model.analytics.daily(model.usageEvents, from: start, through: end)
     }
-    private var usage: TokenUsage { analytics.total(events) }
-    private var cost: Double? { analytics.estimate(events) }
-    private var cachePercent: Int {
-        guard usage.inputTokens > 0 else { return 0 }
-        return Int((Double(usage.cachedInputTokens) * 100 / Double(usage.inputTokens)).rounded())
-    }
-    private var currentModel: String? { events.max(by: { $0.date < $1.date })?.model }
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            Rectangle().fill(line).frame(height: 1)
-            ScrollView(.vertical) {
-                VStack(spacing: 9) {
-                    HStack(alignment: .top, spacing: 9) {
-                        codexCard
-                        spendingCard
-                    }
-                    nowCard
-                    trendCard
-                    HStack(alignment: .top, spacing: 9) {
-                        breakdownCard("Models", groups: analytics.models(events), accent: blue)
-                        breakdownCard("Projects", groups: analytics.projects(events), accent: green)
-                    }
-                    activityCard
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    summary
+                    heatmap
+                    trend
+                    breakdown("Models", groups: model.analytics.models(events), accent: blue)
+                    breakdown("Projects", groups: model.analytics.projects(events), accent: green)
+                    recentActivity
                 }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 10)
+                .padding(12)
             }
-            .scrollIndicators(.visible)
-            // A MenuBarExtra window is sized from the view's fitting size. A
-            // max-height-only ScrollView has no intrinsic height there, which
-            // collapses this middle region to zero and leaves only header/footer.
-            .frame(height: 294)
-            Rectangle().fill(line).frame(height: 1)
+            .scrollIndicators(.automatic)
+            .frame(height: 394)
+            Divider()
             footer
         }
-        .frame(width: 700, height: 383)
-        .background(.ultraThinMaterial)
-        .background(panel.opacity(0.82))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(line, lineWidth: 1))
-        .foregroundStyle(.white.opacity(0.94))
-        .preferredColorScheme(.dark)
+        .frame(width: 340)
+        .background(.ultraThinMaterial, in: panelShape)
+        .clipShape(panelShape)
+        .overlay(panelShape.strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
         .task { model.start() }
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            Picker("Date range", selection: $range) {
-                ForEach([UsageDateRange.today, .yesterday, .last7Days, .last30Days, .last90Days, .allTime], id: \.self) { value in
-                    Text(rangeTitle(value)).tag(value)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 9) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(green)
+                    .frame(width: 30, height: 30)
+                    .liquidGlassIcon(tint: green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("AgentPulse").font(.system(size: 13, weight: .semibold))
+                    HStack(spacing: 5) {
+                        Circle().fill(model.scanError == nil ? green : .orange).frame(width: 6, height: 6)
+                        Text(model.isScanning ? "Updating" : "Monitoring")
+                        if let scan = model.lastScanAt { Text("· \(scan.formatted(date: .omitted, time: .shortened))") }
+                    }
+                    .font(.system(size: 10)).foregroundStyle(quiet).lineLimit(1)
                 }
-            }
-            .labelsHidden()
-            .frame(width: 140)
-            Text(Date.now.formatted(date: .complete, time: .omitted))
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(muted)
-            Spacer()
-            Circle().fill(model.scanError == nil ? green : .orange).frame(width: 6, height: 6)
-            Text(model.isScanning ? "Updating" : "Live")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(muted)
-            if let scan = model.lastScanAt {
-                Text("·  \(scan.formatted(date: .omitted, time: .shortened))")
-                    .font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
+                Spacer(minLength: 2)
+                Picker("Date range", selection: $model.usageRange) {
+                    ForEach([UsageDateRange.today, .yesterday, .last7Days, .last30Days, .last90Days, .allTime], id: \.self) { range in
+                        Text(range.title).tag(range)
+                    }
+                }
+                .labelsHidden().frame(width: 104)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
-        .padding(.bottom, 9)
-        .background(panel.opacity(0.74))
+        .padding(.horizontal, 13).padding(.vertical, 10)
     }
 
-    private var codexCard: some View {
-        card {
-            VStack(alignment: .leading, spacing: 7) {
-                cardTitle("Codex", trailing: "LOCAL USAGE")
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(formatTokenCount(usage.totalTokens)).font(.system(size: 21, weight: .semibold, design: .rounded)).foregroundStyle(blue).lineLimit(1).minimumScaleFactor(0.75)
-                    Text("tokens").font(.system(size: 10)).foregroundStyle(muted)
+    private var summary: some View {
+        HStack(alignment: .top, spacing: 8) {
+            card {
+                VStack(alignment: .leading, spacing: 6) {
+                    title("Agent usage", trailing: "CODEX · LOCAL")
+                    Text(formatTokenCount(usage.totalTokens))
+                        .font(.system(size: 20, weight: .semibold, design: .rounded)).foregroundStyle(blue).lineLimit(1).minimumScaleFactor(0.75)
+                    HStack(spacing: 8) {
+                        metric("IN", usage.inputTokens)
+                        metric("OUT", usage.outputTokens)
+                    }
+                    HStack(spacing: 8) {
+                        metric("CACHED", usage.cachedInputTokens)
+                        metric("REASON", usage.reasoningOutputTokens)
+                    }
+                }
+            }
+            card {
+                VStack(alignment: .leading, spacing: 6) {
+                    title("Spending", trailing: "ESTIMATE")
+                    Text("Unavailable")
+                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(quiet).lineLimit(1).minimumScaleFactor(0.75)
+                    Text("No verified pricing or billing data.")
+                        .font(.system(size: 10)).foregroundStyle(quiet).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    Text("Quota unavailable").font(.system(size: 9)).foregroundStyle(muted)
                 }
-                HStack(spacing: 12) {
-                    smallMetric("INPUT", usage.inputTokens)
-                    smallMetric("OUTPUT", usage.outputTokens)
-                    smallMetric("CACHED", usage.cachedInputTokens)
-                    smallMetric("REASONING", usage.reasoningOutputTokens)
-                }
-                Text(events.isEmpty
-                    ? "No local Codex usage records were found for this range."
-                    : "Subscription quota is not provided by local usage logs.")
-                    .font(.system(size: 9)).foregroundStyle(muted).lineLimit(1)
             }
         }
     }
 
-    private var spendingCard: some View {
-        card {
-            VStack(alignment: .leading, spacing: 7) {
-                cardTitle("Spending", trailing: cost == nil ? "UNAVAILABLE" : "ESTIMATED")
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(cost.map { String(format: "$%.4f", $0) } ?? "Unavailable")
-                        .font(.system(size: 21, weight: .semibold, design: .rounded)).foregroundStyle(cost == nil ? muted : green).lineLimit(1).minimumScaleFactor(0.72)
-                    Spacer(minLength: 2)
-                    Text("API value \(cost.map { String(format: "$%.4f", $0) } ?? "Unavailable")")
-                        .font(.system(size: 9)).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.7)
-                }
-                HStack(spacing: 14) {
-                    HStack(spacing: 4) { Image(systemName: "number"); Text("\(formatTokenCount(usage.totalTokens)) tokens") }
-                    Spacer()
-                    Text("Cache \(usage.inputTokens > 0 ? "\(cachePercent)%" : "Unavailable")")
-                }
-                .font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundStyle(muted)
-                Text(cost == nil ? "No verified model pricing configured · actual billing unavailable" : "Estimated local model value · actual billing unavailable")
-                    .font(.system(size: 9)).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.75)
-            }
-        }
-    }
-
-    private var nowCard: some View {
-        card {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
-                    cardTitle("Now", trailing: model.activeAgentCount > 0 ? "ACTIVE" : "IDLE", trailingColor: model.activeAgentCount > 0 ? green : muted)
-                    HStack(spacing: 6) {
-                        Text(model.activeSessionDisplayModels.first?.agentName ?? "No agent detected")
-                            .font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                        if let currentModel {
-                            Text(currentModel).font(.system(size: 10, design: .monospaced)).foregroundStyle(muted).lineLimit(1)
+    private var heatmap: some View {
+        let days = heatmapDays
+        let maxTokens = max(1, days.map { $0.usage.totalTokens }.max() ?? 0)
+        let activeDays = days.filter { $0.usage.totalTokens > 0 }
+        let busiest = activeDays.max { $0.usage.totalTokens < $1.usage.totalTokens }
+        let selected = model.selectedHeatmapDate.flatMap { date in days.first { calendar.isDate($0.date, inSameDayAs: date) } }
+        return card {
+            VStack(alignment: .leading, spacing: 8) {
+                title("Activity · 13 weeks", trailing: "\(activeDays.count) DAYS")
+                HStack(alignment: .top, spacing: 3) {
+                    ForEach(0..<13, id: \.self) { week in
+                        VStack(spacing: 3) {
+                            ForEach(0..<7, id: \.self) { weekday in
+                                let index = week * 7 + weekday
+                                if days.indices.contains(index) {
+                                    let day = days[index]
+                                    let tooltip = "\(day.date.formatted(date: .abbreviated, time: .omitted)) · \(formatTokenCount(day.usage.totalTokens)) tokens"
+                                    heatmapCell(day, maximum: maxTokens, tooltip: tooltip)
+                                } else { Color.clear.frame(maxWidth: .infinity).frame(height: 11) }
+                            }
                         }
                     }
                 }
-                Spacer(minLength: 8)
-                compactMeter(active: model.activeAgentCount > 0)
-                Divider().frame(height: 30).overlay(line)
-                metricStack("TOKENS TODAY", formatTokenCount(analytics.total(analytics.filtered(range: .today, now: .now, customStart: model.customStart, customEnd: model.customEnd)).totalTokens))
-                metricStack("COST", analytics.estimate(analytics.filtered(range: .today, now: .now, customStart: model.customStart, customEnd: model.customEnd)).map { String(format: "$%.4f", $0) } ?? "Unavailable")
+                HStack(spacing: 4) {
+                    Text("Busiest: \(busiest?.date.formatted(date: .abbreviated, time: .omitted) ?? "—")")
+                    Spacer(minLength: 0)
+                    if let selected {
+                        Text("\(formatTokenCount(selected.usage.totalTokens)) tokens")
+                    }
+                }.font(.system(size: 9, design: .monospaced)).foregroundStyle(quiet).lineLimit(1)
             }
         }
     }
 
-    private var trendCard: some View {
+    private var trend: some View {
         card {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text("Trend").font(.system(size: 11, weight: .semibold))
-                    Text(rangeTitle(range)).font(.system(size: 9)).foregroundStyle(muted)
-                    Spacer()
-                    Text(showCost ? (cost.map { String(format: "$%.4f", $0) } ?? "Cost unavailable") : "\(formatTokenCount(usage.totalTokens)) tokens")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundStyle(showCost ? green : blue)
-                    Picker("Chart metric", selection: $showCost) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text("Usage trend").font(.system(size: 11, weight: .semibold))
+                    Spacer(minLength: 0)
+                    Picker("Metric", selection: $model.costTrend) {
                         Text("Tokens").tag(false); Text("Cost").tag(true)
                     }.pickerStyle(.segmented).frame(width: 112)
                 }
-                .frame(height: 21)
-                if events.isEmpty {
-                    Text("No local usage records are available for this range yet.")
-                        .font(.system(size: 9)).foregroundStyle(muted)
-                        .frame(maxWidth: .infinity, minHeight: 72, alignment: .center)
-                } else if showCost && model.analytics.estimate(events) == nil {
-                    Text("Cost data unavailable without configured model pricing.")
-                        .font(.system(size: 9)).foregroundStyle(muted)
-                        .frame(maxWidth: .infinity, minHeight: 72, alignment: .center)
+                if model.costTrend {
+                    Text("Estimated cost unavailable without configured model pricing.")
+                        .font(.system(size: 10)).foregroundStyle(quiet).frame(height: 76, alignment: .center)
                 } else {
-                    let days = dailyEvents
-                    Chart(days) { day in
-                        let value = showCost ? (day.cost ?? 0) : Double(day.usage.totalTokens)
-                        BarMark(x: .value("Date", day.date), y: .value(showCost ? "Cost" : "Tokens", value))
-                            .foregroundStyle((showCost ? green : blue).opacity(0.82)).cornerRadius(2)
+                    Chart(model.trendDays) { day in
+                        AreaMark(x: .value("Date", day.date), y: .value("Tokens", day.usage.totalTokens))
+                            .foregroundStyle(blue.opacity(0.14))
+                        LineMark(x: .value("Date", day.date), y: .value("Tokens", day.usage.totalTokens))
+                            .foregroundStyle(blue).lineStyle(StrokeStyle(lineWidth: 1.5))
                     }
-                    .chartXAxis { AxisMarks(values: .automatic(desiredCount: 6)) { value in AxisValueLabel(format: .dateTime.month(.abbreviated).day(), centered: true).font(.system(size: 8)).foregroundStyle(muted) } }
-                    .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in AxisValueLabel().font(.system(size: 8)).foregroundStyle(muted) } }
-                    .chartPlotStyle { plotArea in
-                        plotArea.background((showCost ? green : blue).opacity(0.035))
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 72, maxHeight: 88)
+                    .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { AxisValueLabel(format: .dateTime.month(.abbreviated).day()).font(.system(size: 8)) } }
+                    .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { AxisValueLabel().font(.system(size: 8)) } }
+                    .frame(height: 82)
                 }
             }
         }
     }
 
-    private var dailyEvents: [DailyUsage] {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: .now)
-        let end = range == .yesterday ? (calendar.date(byAdding: .day, value: -1, to: today) ?? today) : today
-        let count: Int = switch range {
-        case .today, .yesterday: 1
-        case .last7Days: 7
-        case .last30Days: 30
-        case .last90Days, .allTime: 90
-        case .custom: 30
-        }
-        let start = calendar.date(byAdding: .day, value: -(count - 1), to: end) ?? end
-        return analytics.daily(events, from: start, through: end)
-    }
-
-    private func breakdownCard(_ title: String, groups: [UsageGroup], accent: Color) -> some View {
+    private func breakdown(_ name: String, groups: [UsageGroup], accent: Color) -> some View {
         card {
             VStack(alignment: .leading, spacing: 7) {
-                cardTitle(title, trailing: "\(groups.count)")
+                title(name, trailing: "\(groups.count)")
                 if groups.isEmpty {
-                    Text("No \(title.lowercased()) usage for this range.").font(.system(size: 10)).foregroundStyle(muted).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                    Text("No \(name.lowercased()) usage for this range.").font(.system(size: 10)).foregroundStyle(quiet)
                 } else {
                     ForEach(groups.prefix(4)) { group in
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 4) {
                                 Text(group.name).font(.system(size: 10, weight: .medium)).lineLimit(1)
+                                if !group.provider.isEmpty { Text("· \(group.provider)").font(.system(size: 9)).foregroundStyle(quiet).lineLimit(1) }
                                 Spacer(minLength: 2)
-                                Text(formatTokenCount(group.usage.totalTokens)).font(.system(size: 9, design: .monospaced)).foregroundStyle(muted).lineLimit(1)
-                                Text(group.cost.map { String(format: "$%.3f", $0) } ?? "—").font(.system(size: 9, design: .monospaced)).foregroundStyle(group.cost == nil ? muted : green).frame(width: 52, alignment: .trailing)
+                                Text(formatTokenCount(group.usage.totalTokens)).font(.system(size: 9, design: .monospaced)).foregroundStyle(quiet)
                             }
-                            GeometryReader { geometry in
-                                Capsule().fill(line).overlay(alignment: .leading) {
-                                    Capsule().fill(accent).frame(width: max(2, geometry.size.width * min(1, group.percentage / 100)))
+                            GeometryReader { proxy in
+                                Capsule().fill(.primary.opacity(0.1)).overlay(alignment: .leading) {
+                                    Capsule().fill(accent).frame(width: max(2, proxy.size.width * min(1, group.percentage / 100)))
                                 }
                             }.frame(height: 3)
                         }
@@ -245,127 +199,92 @@ struct MenuBarView: View {
         }
     }
 
-    private var activityCard: some View {
-        let start = Calendar.current.date(byAdding: .day, value: -90, to: Calendar.current.startOfDay(for: .now)) ?? .now
-        let days = analytics.daily(model.usageEvents, from: start, through: .now)
-        let maximum = max(1, days.map { $0.usage.totalTokens }.max() ?? 0)
-        let active = days.filter { $0.usage.totalTokens > 0 }
-        let busiest = active.max { $0.usage.totalTokens < $1.usage.totalTokens }
-        let heatColumns = Array(days.suffix(91)).chunked(into: 7)
-        let activityEvents = model.usageEvents.filter { $0.date >= start }
-        let selectedDay = model.selectedHeatmapDate.flatMap { selected in
-            days.first { Calendar.current.isDate($0.date, inSameDayAs: selected) }
-        }
-        return card {
-            VStack(alignment: .leading, spacing: 7) {
-                cardTitle("Activity", trailing: "LAST 13 WEEKS", trailingColor: green)
-                HStack(alignment: .bottom, spacing: 3) {
-                    ForEach(Array(heatColumns.enumerated()), id: \.offset) { _, column in
-                        VStack(spacing: 3) {
-                            ForEach(column) { day in
-                                RoundedRectangle(cornerRadius: 2)
-                                    .fill(day.usage.totalTokens == 0 ? line : green.opacity(0.18 + 0.82 * Double(day.usage.totalTokens) / Double(maximum)))
-                                    .frame(maxWidth: .infinity).frame(height: 11)
-                                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(isSelected(day.date) ? .white : .clear, lineWidth: 1))
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { model.selectedHeatmapDate = day.date }
-                                    .help("\(day.date.formatted(date: .abbreviated, time: .omitted)) · \(formatTokenCount(day.usage.totalTokens)) tokens")
-                            }
+    private var recentActivity: some View {
+        card {
+            VStack(alignment: .leading, spacing: 6) {
+                title("Sessions", trailing: "RECENT")
+                if recentSessions.isEmpty {
+                    Text("No sessions recorded.").font(.system(size: 10)).foregroundStyle(quiet)
+                } else {
+                    ForEach(recentSessions) { session in
+                        HStack(spacing: 6) {
+                            Circle().fill(session.isActive ? green : quiet).frame(width: 5, height: 5)
+                            Text(session.agentName).font(.system(size: 10, weight: .medium)).lineLimit(1)
+                            Spacer(minLength: 0)
+                            Text(session.durationLabel).font(.system(size: 9, design: .monospaced)).foregroundStyle(quiet)
                         }
                     }
                 }
-                HStack(spacing: 7) {
-                    Text("\(active.count) active days")
-                    Text("·")
-                    Text("Busiest \(busiest?.date.formatted(date: .abbreviated, time: .omitted) ?? "—")")
-                    Spacer(minLength: 2)
-                    Text("13-week cost  \(analytics.estimate(activityEvents).map { String(format: "$%.4f", $0) } ?? "Unavailable")")
-                }
-                .font(.system(size: 9, weight: .medium, design: .monospaced)).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.8)
-                if let selectedDay {
-                    Text("\(selectedDay.date.formatted(date: .abbreviated, time: .omitted))  ·  \(formatTokenCount(selectedDay.usage.totalTokens)) tokens  ·  \(selectedDay.cost.map { String(format: "$%.4f", $0) } ?? "Cost unavailable")")
-                        .font(.system(size: 9, design: .monospaced)).foregroundStyle(.white.opacity(0.82)).lineLimit(1)
-                }
             }
         }
-    }
-
-    private func isSelected(_ date: Date) -> Bool {
-        model.selectedHeatmapDate.map { Calendar.current.isDate($0, inSameDayAs: date) } ?? false
     }
 
     private var footer: some View {
-        HStack(spacing: 9) {
-            Label("Local only", systemImage: "lock.fill").font(.system(size: 9)).foregroundStyle(muted)
-            Spacer()
-            Button {
+        HStack(spacing: 7) {
+            Label("Local only", systemImage: "lock.fill").font(.system(size: 9)).foregroundStyle(quiet)
+            Spacer(minLength: 0)
+            Button("Open Full Dashboard") {
+                model.selectedSection = .overview
                 openWindow(id: "dashboard")
                 NSApplication.shared.activate(ignoringOtherApps: true)
-            } label: {
-                Text("Open Full Dashboard").font(.system(size: 10, weight: .medium)).padding(.horizontal, 9).padding(.vertical, 5)
-            }.buttonStyle(.plain).background(blue.opacity(0.15), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            Button { NSApplication.shared.terminate(nil) } label: {
-                Image(systemName: "power").font(.system(size: 10)).frame(width: 25, height: 24)
-            }.buttonStyle(.plain).foregroundStyle(muted).help("Quit AgentPulse")
-        }
-        .padding(.horizontal, 13).padding(.vertical, 7)
-        .background(panel.opacity(0.74))
+            }
+            .font(.system(size: 10, weight: .medium)).buttonStyle(.bordered).controlSize(.small).liquidGlassButton()
+            Button { NSApplication.shared.terminate(nil) } label: { Image(systemName: "power") }
+                .buttonStyle(.borderless).foregroundStyle(quiet).help("Quit AgentPulse")
+        }.padding(.horizontal, 12).padding(.vertical, 8)
     }
 
     private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
-            .background(cardFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(line, lineWidth: 1))
+        content().frame(maxWidth: .infinity, alignment: .leading).padding(8)
+            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(.primary.opacity(0.07), lineWidth: 0.5))
     }
 
-    private func cardTitle(_ title: String, trailing: String, trailingColor: Color? = nil) -> some View {
-        HStack {
-            Text(title).font(.system(size: 11, weight: .semibold))
-            Spacer(minLength: 4)
-            Text(trailing).font(.system(size: 8, weight: .medium, design: .monospaced)).tracking(0.25).foregroundStyle(trailingColor ?? muted).lineLimit(1)
-        }
+    private func title(_ text: String, trailing: String) -> some View {
+        HStack { Text(text).font(.system(size: 11, weight: .semibold)); Spacer(minLength: 3); Text(trailing).font(.system(size: 8, weight: .medium, design: .monospaced)).foregroundStyle(quiet).lineLimit(1) }
     }
 
-    private func smallMetric(_ title: String, _ value: Int) -> some View {
+    private func metric(_ label: String, _ value: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.system(size: 7, weight: .medium, design: .monospaced)).foregroundStyle(muted).lineLimit(1)
-            Text(formatTokenCount(value)).font(.system(size: 10, weight: .medium, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
+            Text(label).font(.system(size: 7, weight: .medium, design: .monospaced)).foregroundStyle(quiet)
+            Text(formatTokenCount(value)).font(.system(size: 9, weight: .medium, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.65)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func metricStack(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 7, weight: .medium, design: .monospaced)).foregroundStyle(muted)
-            Text(value).font(.system(size: 9, weight: .medium, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.72)
-        }.frame(maxWidth: 106, alignment: .leading)
+    private func heatmapCell(_ day: DailyUsage, maximum: Int, tooltip: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 2)
+        return shape
+            .fill(heatColor(day.usage.totalTokens, max: maximum))
+            .frame(maxWidth: .infinity)
+            .frame(height: 11)
+            .overlay(shape.stroke(isSelected(day.date) ? Color.primary : Color.clear, lineWidth: 1))
+            .contentShape(Rectangle())
+            .onTapGesture { model.selectedHeatmapDate = day.date }
+            .help(tooltip)
     }
 
-    private func compactMeter(active: Bool) -> some View {
-        HStack(alignment: .center, spacing: 3) {
-            ForEach(0..<4, id: \.self) { index in
-                Capsule().fill(active ? green.opacity(index == 2 ? 0.45 : 0.95) : line)
-                    .frame(width: 3, height: CGFloat([7, 13, 10, 16][index]))
-            }
-        }.frame(width: 20, height: 20)
-    }
-
-    private func rangeTitle(_ value: UsageDateRange) -> String {
-        switch value {
-        case .last7Days: "Last 7 days"
-        case .last30Days: "Last 30 days"
-        case .last90Days: "Last 90 days"
-        default: value.title
-        }
-    }
+    private var statusText: String { model.lastScanAt.map { "Last scan \($0.formatted(date: .omitted, time: .shortened))" } ?? "Waiting for first scan" }
+    private func isSelected(_ date: Date) -> Bool { model.selectedHeatmapDate.map { calendar.isDate($0, inSameDayAs: date) } ?? false }
+    private func heatColor(_ tokens: Int, max: Int) -> Color { tokens == 0 ? .primary.opacity(0.08) : green.opacity(0.2 + 0.8 * Double(tokens) / Double(max)) }
 }
 
-private extension Array {
-    func chunked(into size: Int) -> [[Element]] {
-        guard size > 0 else { return [] }
-        return stride(from: 0, to: count, by: size).map { start in
-            Array(self[start..<Swift.min(start + size, count)])
-        }
+private extension View {
+    @ViewBuilder
+    func liquidGlassIcon(tint: Color?) -> some View {
+        #if LIQUID_GLASS_SDK
+        if #available(macOS 26.0, *) { self.glassEffect(.regular.tint(tint), in: .rect(cornerRadius: 11)) }
+        else { self.background(.thinMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous)) }
+        #else
+        self.background(.thinMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        #endif
+    }
+
+    @ViewBuilder
+    func liquidGlassButton() -> some View {
+        #if LIQUID_GLASS_SDK
+        if #available(macOS 26.0, *) { self.buttonStyle(.glass) } else { self }
+        #else
+        self
+        #endif
     }
 }

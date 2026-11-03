@@ -1,27 +1,47 @@
 import SwiftUI
 import Charts
 
+enum DashboardAppearance: String, CaseIterable, Identifiable {
+    case system = "System"
+    case light = "Light"
+    case dark = "Dark"
+    var id: String { rawValue }
+    var colorScheme: ColorScheme? { self == .system ? nil : (self == .light ? .light : .dark) }
+}
+
 struct DashboardView: View {
     @ObservedObject var model: DashboardModel
 
-    private let background = Color(red: 0.055, green: 0.067, blue: 0.078)
-    private let panel = Color(red: 0.085, green: 0.101, blue: 0.117)
-    private let rule = Color(red: 0.17, green: 0.20, blue: 0.22)
-    private let secondary = Color(red: 0.58, green: 0.64, blue: 0.67)
-    private let amber = Color(red: 0.95, green: 0.66, blue: 0.31)
-    private let green = Color(red: 0.40, green: 0.83, blue: 0.61)
-    private let blue = Color(red: 0.33, green: 0.64, blue: 0.96)
+    private let background = Color(nsColor: .windowBackgroundColor)
+    private let panel = Color(nsColor: .controlBackgroundColor)
+    private let rule = Color.primary.opacity(0.10)
+    private let secondary = Color.secondary
+    private let amber = Color(nsColor: .systemOrange)
+    private let green = Color(nsColor: .systemGreen)
+    private let blue = Color(nsColor: .systemBlue)
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar.frame(width: 208)
-            Rectangle().fill(rule).frame(width: 1)
-            mainContent
-        }
-        .background(background)
-        .foregroundStyle(Color.white.opacity(0.92))
-        .preferredColorScheme(.dark)
-        .task { model.start() }
+        mainContent
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(background)
+            .foregroundStyle(.primary)
+            .preferredColorScheme(model.appearance.colorScheme)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Picker("Section", selection: $model.selectedSection) {
+                        ForEach(DashboardModel.Section.allCases) { section in
+                            Label(section.rawValue, systemImage: symbol(for: section)).tag(section)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    scanToolbarButton
+                }
+            }
+            .task { model.start() }
     }
 
     private var sidebar: some View {
@@ -80,7 +100,8 @@ struct DashboardView: View {
         switch model.selectedSection {
         case .overview: overview
         case .sessions: sessionsPage
-        case .usage: usagePage
+        case .updates: updatesPage
+        case .settings: settingsPage
         }
     }
 
@@ -88,12 +109,102 @@ struct DashboardView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 overviewHeader
-                metrics.padding(.top, 28)
+                metrics.padding(.top, 20)
+                usageOverview.padding(.top, 16)
                 if let notice = model.persistenceNotice { noticeView(notice).padding(.top, 18) }
                 if let error = model.scanError { noticeView("Process scan failed: \(error)").padding(.top, 10) }
             }
-            .padding(.horizontal, 38).padding(.top, 32).padding(.bottom, 32)
-            .frame(maxWidth: 1100, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var usageOverview: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                sectionHeading("Usage", trailing: "LOCAL CODEX EVENTS")
+                Picker("Date range", selection: $model.usageRange) {
+                    ForEach(UsageDateRange.allCases) { Text($0.title).tag($0) }
+                }.labelsHidden().frame(width: 126)
+            }
+            if model.usageRange == .custom {
+                HStack { DatePicker("From", selection: $model.customStart, displayedComponents: .date); DatePicker("Through", selection: $model.customEnd, displayedComponents: .date) }.font(.system(size: 11))
+            }
+            ViewThatFits(in: .horizontal) {
+              HStack(spacing: 12) {
+                usageCard("Agent usage", trailing: "CODEX", tokenTotal: model.selectedUsage.totalTokens) {
+                    usageBreakdowns
+                }
+                usageCard("Spending", trailing: "ESTIMATE", tokenTotal: nil) {
+                    Text("Unavailable · pricing data not configured.").font(.system(size: 11)).foregroundStyle(secondary)
+                }
+              }
+              VStack(spacing: 12) {
+                usageCard("Agent usage", trailing: "CODEX", tokenTotal: model.selectedUsage.totalTokens) { usageBreakdowns }
+                usageCard("Spending", trailing: "ESTIMATE", tokenTotal: nil) {
+                    Text("Unavailable · pricing data not configured.").font(.system(size: 11)).foregroundStyle(secondary)
+                }
+              }
+            }
+            heatmapSection
+            trendSection
+            ViewThatFits(in: .horizontal) {
+              HStack(alignment: .top, spacing: 12) {
+                groupsSection("Models", groups: model.analytics.models(model.selectedUsageEvents), empty: "Model identifiers are not recorded for these events.")
+                groupsSection("Projects", groups: model.analytics.projects(model.selectedUsageEvents), empty: "No usage records in this range.")
+              }
+              VStack(spacing: 12) {
+                groupsSection("Models", groups: model.analytics.models(model.selectedUsageEvents), empty: "Model identifiers are not recorded for these events.")
+                groupsSection("Projects", groups: model.analytics.projects(model.selectedUsageEvents), empty: "No usage records in this range.")
+              }
+            }
+            sourceCoverage
+        }
+    }
+
+    private var usageBreakdowns: some View {
+        HStack(spacing: 0) {
+            usageBreakdown("INPUT", value: model.selectedUsage.inputTokens)
+            usageBreakdown("CACHED", value: model.selectedUsage.cachedInputTokens)
+            usageBreakdown("OUTPUT", value: model.selectedUsage.outputTokens)
+            usageBreakdown("REASONING", value: model.selectedUsage.reasoningOutputTokens)
+        }
+    }
+
+    private var sourceCoverage: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeading("Data sources", trailing: "ON THIS MAC")
+            coverageRow(name: "Codex", detail: "Dated token deltas from local rollout logs", state: model.codexLogCount > 0 ? "READING" : "NO LOGS", tint: model.codexLogCount > 0 ? green : secondary)
+            Rectangle().fill(rule).frame(height: 1)
+            coverageRow(name: "Claude Code", detail: "Session detection available; token usage unavailable", state: "TOKENS N/A", tint: secondary)
+        }.padding(15).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var updatesPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                pageHeader("Updates", detail: "AGENTPULSE RELEASES")
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionHeading("Installed version", trailing: "CURRENT BUILD")
+                    Text("Version information is not configured in this build.").font(.system(size: 12)).foregroundStyle(secondary)
+                    Text("Release checks will be available when a release source is configured.").font(.system(size: 11)).foregroundStyle(secondary)
+                }.padding(16).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }.padding(28).frame(maxWidth: 900, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var settingsPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                pageHeader("Settings", detail: "PERSONALIZE AGENTPULSE")
+                VStack(alignment: .leading, spacing: 14) {
+                    sectionHeading("Appearance", trailing: "WINDOW THEME")
+                    Picker("Appearance", selection: $model.appearance) {
+                        ForEach(DashboardAppearance.allCases) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented).frame(maxWidth: 360)
+                    Text("System follows your macOS appearance setting.").font(.system(size: 11)).foregroundStyle(secondary)
+                }.padding(16).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }.padding(28).frame(maxWidth: 900, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -107,7 +218,6 @@ struct DashboardView: View {
                     .font(.system(size: 12)).foregroundStyle(secondary)
             }
             Spacer()
-            scanButton
         }
     }
 
@@ -122,9 +232,7 @@ struct DashboardView: View {
             )
             metric("ESTIMATED COST", value: "—", note: "model pricing unavailable", tint: .white)
         }
-        .padding(.vertical, 20).background(panel.opacity(0.55))
-        .overlay(alignment: .top) { Rectangle().fill(rule).frame(height: 1) }
-        .overlay(alignment: .bottom) { Rectangle().fill(rule).frame(height: 1) }
+        .padding(.vertical, 16).background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func metric(_ title: String, value: String, note: String, tint: Color) -> some View {
@@ -144,26 +252,31 @@ struct DashboardView: View {
                 if model.sessions.isEmpty {
                     emptyPage("No sessions recorded yet", detail: "Detected agent sessions are saved locally as they start and end.")
                 } else {
-                    VStack(spacing: 0) {
-                        HStack {
-                            columnTitle("AGENT", width: 170); columnTitle("STARTED", width: 190)
-                            columnTitle("DURATION", width: 120); Spacer()
-                        }.padding(.horizontal, 14).padding(.vertical, 11).background(panel)
-                        ForEach(model.sessionDisplayModels) { session in
+                    ScrollView(.horizontal) {
+                      VStack(spacing: 0) {
+                        VStack(spacing: 0) {
+                            HStack {
+                                columnTitle("AGENT", width: 170); columnTitle("STARTED", width: 190)
+                                columnTitle("DURATION", width: 120); Spacer(minLength: 80)
+                            }.padding(.horizontal, 14).padding(.vertical, 11).background(panel)
+                            ForEach(model.sessionDisplayModels) { session in
                             HStack {
                                 HStack(spacing: 8) { Circle().fill(session.isActive ? green : secondary.opacity(0.6)).frame(width: 6, height: 6); Text(session.agentName).font(.system(size: 12, weight: .medium)) }.frame(width: 170, alignment: .leading)
                                 Text(session.startedAt.formatted(date: .abbreviated, time: .shortened)).frame(width: 190, alignment: .leading)
                                 Text(session.durationLabel).foregroundStyle(amber).frame(width: 120, alignment: .leading)
-                                Spacer()
+                                Spacer(minLength: 80)
                                 Text(session.isActive ? "ACTIVE" : "ENDED").font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(0.6).foregroundStyle(session.isActive ? green : secondary)
                             }
-                            .font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.white.opacity(0.78)).padding(.horizontal, 14).frame(height: 48)
+                            .font(.system(size: 11, design: .monospaced)).foregroundStyle(.primary.opacity(0.82)).padding(.horizontal, 14).frame(height: 48)
                             Rectangle().fill(rule).frame(height: 1)
+                            }
                         }
-                    }.overlay(RoundedRectangle(cornerRadius: 7).stroke(rule, lineWidth: 1))
+                      }
+                      .frame(minWidth: 600, alignment: .leading)
+                    }.scrollIndicators(.automatic)
                 }
             }
-            .padding(.horizontal, 38).padding(.top, 32).frame(maxWidth: 1100, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(28).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -179,7 +292,6 @@ struct DashboardView: View {
                     Picker("Date range", selection: $model.usageRange) {
                         ForEach(UsageDateRange.allCases) { Text($0.title).tag($0) }
                     }.labelsHidden().frame(width: 130)
-                    scanButton
                 }
                 if model.usageRange == .custom {
                     HStack { DatePicker("From", selection: $model.customStart, displayedComponents: .date); DatePicker("Through", selection: $model.customEnd, displayedComponents: .date) }.font(.system(size: 11))
@@ -221,9 +333,9 @@ struct DashboardView: View {
                             HStack { Circle().fill(green).frame(width: 6, height: 6); Text(session.agentName).font(.system(size: 11, weight: .medium)); Text("Running · \(session.durationLabel)").font(.system(size: 10, design: .monospaced)).foregroundStyle(secondary); Spacer(); Text("model · project · tokens unavailable").font(.system(size: 9)).foregroundStyle(secondary) }
                         }
                     }
-                }.padding(15).background(panel.opacity(0.55), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).stroke(rule, lineWidth: 1))
+                }.padding(15).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            .padding(.horizontal, 32).padding(.top, 30).padding(.bottom, 28).frame(maxWidth: 1180, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(28).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -232,7 +344,7 @@ struct DashboardView: View {
             HStack { Text(title).font(.system(size: 13, weight: .semibold)); Spacer(); Text(trailing).font(.system(size: 8, weight: .medium, design: .monospaced)).tracking(0.7).foregroundStyle(secondary) }
             if let tokenTotal { Text(formatTokenCount(tokenTotal)).font(.system(size: 27, weight: .medium, design: .monospaced)).foregroundStyle(amber) }
             content()
-        }.frame(maxWidth: .infinity, minHeight: 142, alignment: .topLeading).padding(15).background(panel.opacity(0.58), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).stroke(rule, lineWidth: 1))
+        }.frame(maxWidth: .infinity, minHeight: 142, alignment: .topLeading).padding(15).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var heatmapSection: some View {
@@ -257,7 +369,7 @@ struct DashboardView: View {
                 }
             }
             HStack { Text("Busiest: \(days.max(by: { $0.usage.totalTokens < $1.usage.totalTokens }).flatMap { $0.usage.totalTokens > 0 ? $0.date.formatted(date: .abbreviated, time: .omitted) : nil } ?? "—")").font(.system(size: 10)).foregroundStyle(secondary); Spacer(); if let selected = model.selectedHeatmapDate, let day = days.first(where: { Calendar.current.isDate($0.date, inSameDayAs: selected) }) { Text("\(selected.formatted(date: .abbreviated, time: .omitted)) · \(formatTokenCount(day.usage.totalTokens)) tokens · cost unavailable").font(.system(size: 10, design: .monospaced)).foregroundStyle(secondary) } }
-        }.padding(15).background(panel.opacity(0.55), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).stroke(rule, lineWidth: 1))
+        }.padding(15).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func heatColor(_ tokens: Int, maximum: Int) -> Color {
@@ -267,13 +379,46 @@ struct DashboardView: View {
 
     private var trendSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack { sectionHeading("Usage trend", trailing: model.costTrend ? "DAILY ESTIMATED COST" : "DAILY TOKENS"); Spacer(); Picker("Metric", selection: $model.costTrend) { Text("Tokens").tag(false); Text("Cost").tag(true) }.pickerStyle(.segmented).frame(width: 130) }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 12) {
+                    trendTitle
+                    Spacer(minLength: 8)
+                    metricPicker
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    trendTitle
+                    HStack {
+                        Spacer(minLength: 0)
+                        metricPicker
+                    }
+                }
+            }
             Chart(model.trendDays) { day in
                 AreaMark(x: .value("Date", day.date), y: .value("Usage", model.costTrend ? (day.cost ?? 0) : Double(day.usage.totalTokens))).foregroundStyle((model.costTrend ? amber : green).opacity(0.16))
                 LineMark(x: .value("Date", day.date), y: .value("Usage", model.costTrend ? (day.cost ?? 0) : Double(day.usage.totalTokens))).foregroundStyle(model.costTrend ? amber : green).lineStyle(StrokeStyle(lineWidth: 2))
             }.chartXAxis { AxisMarks(values: .automatic(desiredCount: 6)) { AxisValueLabel().foregroundStyle(secondary) } }.chartYAxis { AxisMarks(position: .leading) }.frame(height: 145)
             if model.costTrend { Text("Estimated cost is unavailable without configured model pricing.").font(.system(size: 10)).foregroundStyle(secondary) }
-        }.padding(15).background(panel.opacity(0.55), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).stroke(rule, lineWidth: 1))
+        }.padding(15).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var trendTitle: some View {
+        HStack(spacing: 8) {
+            Text("Usage trend").font(.system(size: 14, weight: .semibold)).fixedSize(horizontal: true, vertical: false)
+            Text(model.costTrend ? "DAILY ESTIMATED COST" : "DAILY TOKENS")
+                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                .tracking(0.7)
+                .foregroundStyle(secondary)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private var metricPicker: some View {
+        Picker("Metric", selection: $model.costTrend) {
+            Text("Tokens").tag(false)
+            Text("Cost").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func groupsSection(_ title: String, groups: [UsageGroup], empty: String) -> some View {
@@ -287,13 +432,13 @@ struct DashboardView: View {
                     GeometryReader { geometry in ZStack(alignment: .leading) { Capsule().fill(rule); Capsule().fill(blue).frame(width: max(3, geometry.size.width * group.percentage / 100)) } }.frame(height: 4)
                 }
             }
-        }.frame(maxWidth: .infinity, alignment: .topLeading).padding(15).background(panel.opacity(0.55), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).stroke(rule, lineWidth: 1))
+        }.frame(maxWidth: .infinity, alignment: .topLeading).padding(15).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func usageBreakdown(_ title: String, value: Int) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(title).font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(0.6).foregroundStyle(secondary)
-            Text(formatTokenCount(value)).font(.system(size: 15, weight: .medium, design: .monospaced)).foregroundStyle(.white)
+            Text(title).font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(0.6).foregroundStyle(secondary).lineLimit(1).minimumScaleFactor(0.8)
+            Text(formatTokenCount(value)).font(.system(size: 15, weight: .medium, design: .monospaced)).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.65)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14)
     }
 
@@ -310,25 +455,20 @@ struct DashboardView: View {
     private func pageHeader(_ title: String, detail: String) -> some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(.system(size: 25, weight: .semibold, design: .rounded)).tracking(-0.6)
+                HStack(spacing: 10) {
+                    Text(title).font(.system(size: 25, weight: .semibold, design: .rounded)).tracking(-0.6)
+                }
                 Text(detail).font(.system(size: 9, weight: .medium, design: .monospaced)).tracking(1.2).foregroundStyle(secondary)
             }
             Spacer()
-            scanButton
         }
     }
 
-    private var scanButton: some View {
+    private var scanToolbarButton: some View {
         Button { Task { await model.refresh() } } label: {
-            HStack(spacing: 7) {
-                Image(systemName: model.isScanning ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
-                Text("Scan now")
-            }
-            .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.white.opacity(0.84))
-            .padding(.horizontal, 11).frame(height: 32).background(panel, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(rule, lineWidth: 1))
+            Label(model.isScanning ? "Updating" : "Scan now", systemImage: "arrow.clockwise")
         }
-        .buttonStyle(.plain).disabled(model.isScanning).help("Refresh process and usage data")
+        .disabled(model.isScanning).help("Refresh process and usage data")
     }
 
     private func sectionHeading(_ title: String, trailing: String) -> some View {
@@ -353,7 +493,8 @@ struct DashboardView: View {
         switch section {
         case .overview: "waveform.path.ecg"
         case .sessions: "list.bullet.rectangle.portrait"
-        case .usage: "number"
+        case .updates: "arrow.down.circle"
+        case .settings: "gearshape"
         }
     }
 }

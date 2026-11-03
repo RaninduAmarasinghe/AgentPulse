@@ -11,12 +11,14 @@ final class DashboardModel: ObservableObject {
     enum Section: String, CaseIterable, Identifiable {
         case overview = "Overview"
         case sessions = "Sessions"
-        case usage = "Usage"
+        case updates = "Updates"
+        case settings = "Settings"
 
         var id: String { rawValue }
     }
 
     @Published var selectedSection: Section = .overview
+    @Published var appearance: DashboardAppearance = .system
     @Published var sessions: [AgentSession] = []
     @Published var codexUsage = TokenUsage()
     @Published var codexUsageToday: TokenUsage?
