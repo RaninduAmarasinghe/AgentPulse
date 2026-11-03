@@ -8,9 +8,9 @@ struct MenuBarView: View {
     @State private var range: UsageDateRange = .today
     @State private var showCost = false
 
-    private let panel = Color(red: 0.075, green: 0.086, blue: 0.103)
-    private let cardFill = Color.white.opacity(0.035)
-    private let line = Color.white.opacity(0.09)
+    private let panel = Color(red: 0.064, green: 0.075, blue: 0.091)
+    private let cardFill = Color.white.opacity(0.055)
+    private let line = Color.white.opacity(0.11)
     private let muted = Color(red: 0.59, green: 0.64, blue: 0.70)
     private let blue = Color(red: 0.36, green: 0.64, blue: 0.97)
     private let green = Color(red: 0.32, green: 0.80, blue: 0.56)
@@ -57,10 +57,10 @@ struct MenuBarView: View {
             footer
         }
         .frame(width: 700, height: 383)
-        .background(.regularMaterial)
-        .background(panel.opacity(0.94))
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(line, lineWidth: 1))
+        .background(.ultraThinMaterial)
+        .background(panel.opacity(0.82))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(line, lineWidth: 1))
         .foregroundStyle(.white.opacity(0.94))
         .preferredColorScheme(.dark)
         .task { model.start() }
@@ -91,7 +91,7 @@ struct MenuBarView: View {
         .padding(.horizontal, 14)
         .padding(.top, 10)
         .padding(.bottom, 9)
-        .background(panel.opacity(0.9))
+        .background(panel.opacity(0.74))
     }
 
     private var codexCard: some View {
@@ -165,7 +165,7 @@ struct MenuBarView: View {
 
     private var trendCard: some View {
         card {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Text("Trend").font(.system(size: 11, weight: .semibold))
                     Text(rangeTitle(range)).font(.system(size: 9)).foregroundStyle(muted)
@@ -176,12 +176,15 @@ struct MenuBarView: View {
                         Text("Tokens").tag(false); Text("Cost").tag(true)
                     }.pickerStyle(.segmented).frame(width: 112)
                 }
+                .frame(height: 21)
                 if events.isEmpty {
                     Text("No local usage records are available for this range yet.")
-                        .font(.system(size: 9)).foregroundStyle(muted).frame(height: 36, alignment: .center).frame(maxWidth: .infinity)
+                        .font(.system(size: 9)).foregroundStyle(muted)
+                        .frame(maxWidth: .infinity, minHeight: 72, alignment: .center)
                 } else if showCost && model.analytics.estimate(events) == nil {
                     Text("Cost data unavailable without configured model pricing.")
-                        .font(.system(size: 9)).foregroundStyle(muted).frame(height: 36, alignment: .center).frame(maxWidth: .infinity)
+                        .font(.system(size: 9)).foregroundStyle(muted)
+                        .frame(maxWidth: .infinity, minHeight: 72, alignment: .center)
                 } else {
                     let days = dailyEvents
                     Chart(days) { day in
@@ -191,7 +194,10 @@ struct MenuBarView: View {
                     }
                     .chartXAxis { AxisMarks(values: .automatic(desiredCount: 6)) { value in AxisValueLabel(format: .dateTime.month(.abbreviated).day(), centered: true).font(.system(size: 8)).foregroundStyle(muted) } }
                     .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in AxisValueLabel().font(.system(size: 8)).foregroundStyle(muted) } }
-                    .frame(height: 53)
+                    .chartPlotStyle { plotArea in
+                        plotArea.background((showCost ? green : blue).opacity(0.035))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 72, maxHeight: 88)
                 }
             }
         }
@@ -297,19 +303,21 @@ struct MenuBarView: View {
                 NSApplication.shared.activate(ignoringOtherApps: true)
             } label: {
                 Text("Open Full Dashboard").font(.system(size: 10, weight: .medium)).padding(.horizontal, 9).padding(.vertical, 5)
-            }.buttonStyle(.plain).background(blue.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
+            }.buttonStyle(.plain).background(blue.opacity(0.15), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             Button { NSApplication.shared.terminate(nil) } label: {
                 Image(systemName: "power").font(.system(size: 10)).frame(width: 25, height: 24)
             }.buttonStyle(.plain).foregroundStyle(muted).help("Quit AgentPulse")
         }
         .padding(.horizontal, 13).padding(.vertical, 7)
-        .background(panel.opacity(0.9))
+        .background(panel.opacity(0.74))
     }
 
     private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content().frame(maxWidth: .infinity, alignment: .leading).padding(10)
-            .background(cardFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(line, lineWidth: 1))
+        content()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(cardFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(line, lineWidth: 1))
     }
 
     private func cardTitle(_ title: String, trailing: String, trailingColor: Color? = nil) -> some View {
