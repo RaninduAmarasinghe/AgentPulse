@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 final class ProcessInspector {
 
@@ -39,7 +40,28 @@ final class ProcessInspector {
 
         return processList
             .components(separatedBy: .newlines)
-            .compactMap { parseProcessLine($0) }
+            .compactMap { line -> AgentProcess? in
+                guard let parsed = parseProcessLine(line) else { return nil }
+                let executable = Self.executablePath(for: parsed.pid) ?? parsed.executable
+                return AgentProcess(
+                    pid: parsed.pid,
+                    parentPID: parsed.parentPID,
+                    startedAt: parsed.startedAt,
+                    executable: executable,
+                    commandLine: parsed.commandLine,
+                    terminal: parsed.terminal
+                )
+            }
+    }
+
+    private static func executablePath(for pid: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        let length = buffer.withUnsafeMutableBufferPointer { pointer in
+            proc_pidpath(pid, pointer.baseAddress, UInt32(pointer.count))
+        }
+        guard length > 0 else { return nil }
+        let pathBytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+        return String(decoding: pathBytes, as: UTF8.self)
     }
 
     func parseProcessLine(_ line: String) -> AgentProcess? {

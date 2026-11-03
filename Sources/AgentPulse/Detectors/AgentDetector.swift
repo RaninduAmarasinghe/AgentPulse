@@ -60,16 +60,12 @@ final class AgentDetector {
 
     /// Matches executable names or explicit JS CLI entry paths, never arbitrary arguments.
     private func agentType(for process: AgentProcess) -> AgentType? {
-        // macOS `ps comm` can truncate long executable paths (for example,
-        // `/opt/homebrew/lib/.../codex` may be reported as `/opt/homebrew/li`).
-        // The first token in `args` is argv[0], so inspect it as a second source
-        // for the executable identity without matching arbitrary later args.
-        let executableNames = [process.executable, firstCommandToken(in: process.commandLine)]
-            .compactMap { $0 }
-            .map { URL(fileURLWithPath: $0).lastPathComponent.lowercased() }
+        // `ProcessInspector` fills executable with proc_pidpath when available.
+        // Never infer the executable from `ps args`: paths may contain spaces.
+        let executableName = URL(fileURLWithPath: process.executable).lastPathComponent.lowercased()
         let arguments = process.commandLine.lowercased()
         let argumentTokens = arguments.split(whereSeparator: \.isWhitespace).map(String.init)
-        if executableNames.contains(where: { $0 == "codex" || $0 == "codex-cli" }) {
+        if executableName == "codex" || executableName == "codex-cli" {
             // Codex app-server processes are long-lived hosts for clients and
             // are not themselves user sessions. Counting them inflates the UI.
             guard !argumentTokens.contains("app-server"),
@@ -78,22 +74,15 @@ final class AgentDetector {
             }
             return .codex
         }
-        if executableNames.contains(where: { $0 == "claude" || $0 == "claude-code" }) {
+        if executableName == "claude" || executableName == "claude-code" {
             return .claude
         }
-        if executableNames.contains(where: { $0 == "node" || $0 == "nodejs" }) {
+        if executableName == "node" || executableName == "nodejs" {
             guard let entryPoint = nodeEntryPoint(in: argumentTokens) else { return nil }
             if entryPoint.contains("/codex/") && entryPoint.hasSuffix(".js") { return .codex }
             if entryPoint.contains("/@anthropic-ai/claude-code/") && entryPoint.hasSuffix(".js") { return .claude }
         }
         return nil
-    }
-
-    private func firstCommandToken(in commandLine: String) -> String? {
-        guard let token = commandLine.split(whereSeparator: \.isWhitespace).first else {
-            return nil
-        }
-        return String(token)
     }
 
     /// Node's first positional argument is its script entry point. Later args

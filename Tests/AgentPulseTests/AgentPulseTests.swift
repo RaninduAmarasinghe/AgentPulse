@@ -153,7 +153,7 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
     #expect(results.filter { $0.agentType == .codex }.count == 1)
 }
 
-@Test func truncatedExecutableFallsBackToCommandExecutableToken() {
+@Test func truncatedExecutableDoesNotUseCommandLineAsIdentity() {
     let results = AgentDetector().detectAgents(in: [
         process(
             400, parent: 1, executable: "/opt/homebrew/li",
@@ -162,8 +162,53 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
         )
     ])
 
-    #expect(results.map(\.agentType) == [.codex])
-    #expect(results.map(\.process.pid) == [400])
+    #expect(results.isEmpty)
+}
+
+@Test func detectsFullPathCodexCLIAndExcludesChatGPTHelpers() {
+    let results = AgentDetector().detectAgents(in: [
+        process(410, parent: 1, executable: "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex"),
+        process(411, parent: 1, executable: "/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Helpers/Codex (Service).app/Contents/MacOS/Codex (Service)"),
+        process(412, parent: 1, executable: "/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer)"),
+        process(413, parent: 1, executable: "/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Helpers/browser_crashpad_handler"),
+        process(414, parent: 1, executable: "/Users/test/.codex/computer-use/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService"),
+    ])
+
+    #expect(results.map(\.process.pid) == [410])
+    #expect(results.first?.agentType == .codex)
+}
+
+@Test func processInspectorUsesResolvedExecutablePathWithSpaces() throws {
+    let line = "  415  1 Mon Nov 1 10:00:00 2026 ?? /Applications/Ch /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Helpers/Codex (Renderer)"
+    let parsed = try #require(ProcessInspector().parseProcessLine(line))
+    let withResolvedPath = AgentProcess(pid: parsed.pid, parentPID: parsed.parentPID, startedAt: parsed.startedAt,
+        executable: "/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Helpers/Codex (Renderer)",
+        commandLine: parsed.commandLine, terminal: parsed.terminal)
+
+    #expect(AgentDetector().detectAgents(in: [withResolvedPath]).isEmpty)
+}
+
+@Test func falsePositiveSessionsReconcileWithoutEndingRealCodex() throws {
+    let helper = DetectedAgentProcess(agentType: .codex, process: process(420, parent: 1, executable: "/Applications/Ch"))
+    let cli = DetectedAgentProcess(agentType: .codex, process: process(421, parent: 1, executable: "/opt/homebrew/bin/codex"))
+    let repository = MemorySessionRepository()
+    let manager = try SessionManager(repository: repository)
+    let detector = AgentDetector()
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    _ = try manager.synchronize(with: [helper, cli], at: now)
+    let cliID = try #require(manager.currentSessions.first(where: { $0.processIdentity.pid == 421 })?.id)
+
+    let afterFix = detector.detectAgents(in: [
+        process(420, parent: 88371, executable: "/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer)"),
+        process(421, parent: 1, executable: "/opt/homebrew/bin/codex"),
+    ])
+    _ = try manager.synchronize(with: afterFix, at: now.addingTimeInterval(2))
+
+    #expect(manager.currentSessions.count == 1)
+    #expect(manager.currentSessions[0].id == cliID)
+    #expect(manager.completedSessions.count == 1)
+    #expect(manager.completedSessions[0].processIdentity.pid == 420)
+    #expect(repository.sessions.count == 2)
 }
 
 @Test func unrelatedNodeArgumentsDoNotCreateCodexSessions() {
