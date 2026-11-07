@@ -63,7 +63,7 @@ struct MenuBarView: View {
                     Text("AgentPulse").font(.system(size: 13, weight: .semibold))
                     HStack(spacing: 5) {
                         Circle().fill(model.scanError == nil ? green : .orange).frame(width: 6, height: 6)
-                        Text(model.isScanning ? "Updating" : "Monitoring")
+                        Text("Monitoring")
                         if let scan = model.lastScanAt { Text("· \(scan.formatted(date: .omitted, time: .shortened))") }
                     }
                     .font(.system(size: 10)).foregroundStyle(quiet).lineLimit(1)
