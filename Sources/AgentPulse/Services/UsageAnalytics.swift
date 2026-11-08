@@ -71,6 +71,12 @@ struct DailyUsage: Identifiable, Sendable {
     var id: Date { date }
 }
 
+struct CostEstimate: Equatable, Sendable {
+    let pricedCost: Double
+    let unknownModels: [String]
+    var isComplete: Bool { unknownModels.isEmpty }
+}
+
 struct UsageAnalytics {
     let events: [UsageEvent]
     let pricing: ModelPricingService
@@ -127,12 +133,24 @@ struct UsageAnalytics {
     }
 
     func estimate(_ events: [UsageEvent]) -> Double? {
+        guard !events.isEmpty else { return nil }
+        return costEstimate(events).flatMap { $0.isComplete ? $0.pricedCost : nil }
+    }
+
+    func costEstimate(_ events: [UsageEvent]) -> CostEstimate? {
+        guard !events.isEmpty else { return nil }
         var sum = 0.0
+        var unknown = Set<String>()
         for event in events {
-            guard let model = event.model, let cost = pricing.estimate(usage: event.usage, model: model) else { return nil }
+            guard let model = event.model,
+                  let resolved = pricing.resolvedModelID(model),
+                  let cost = pricing.estimate(usage: event.usage, model: resolved) else {
+                unknown.insert(event.model ?? "Unknown model (metadata missing)")
+                continue
+            }
             sum += cost
         }
-        return sum
+        return CostEstimate(pricedCost: sum, unknownModels: unknown.sorted())
     }
 
     private func grouped(_ events: [UsageEvent], key: (UsageEvent) -> String, provider: (UsageEvent) -> String) -> [UsageGroup] {

@@ -100,10 +100,17 @@ struct MenuBarView: View {
             card {
                 VStack(alignment: .leading, spacing: 6) {
                     title("Spending", trailing: "ESTIMATE")
-                    Text("Unavailable")
-                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(quiet).lineLimit(1).minimumScaleFactor(0.75)
-                    Text("No verified pricing or billing data.")
-                        .font(.system(size: 10)).foregroundStyle(quiet).fixedSize(horizontal: false, vertical: true)
+                    if let cost = model.selectedEstimatedCost {
+                        Text(formatEstimatedCost(cost))
+                            .font(.system(size: 15, weight: .semibold, design: .rounded)).foregroundStyle(.orange).lineLimit(1).minimumScaleFactor(0.75)
+                        Text("Local API-equivalent estimate.")
+                            .font(.system(size: 10)).foregroundStyle(quiet).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Unavailable")
+                            .font(.system(size: 15, weight: .semibold)).foregroundStyle(quiet).lineLimit(1).minimumScaleFactor(0.75)
+                        Text("No automatic rate for this model.")
+                            .font(.system(size: 10)).foregroundStyle(quiet).fixedSize(horizontal: false, vertical: true)
+                    }
                     Spacer(minLength: 0)
                 }
             }
@@ -154,15 +161,15 @@ struct MenuBarView: View {
                         Text("Tokens").tag(false); Text("Cost").tag(true)
                     }.pickerStyle(.segmented).frame(width: 112)
                 }
-                if model.costTrend {
-                    Text("Estimated cost unavailable without configured model pricing.")
+                if model.costTrend && model.selectedEstimatedCost == nil {
+                    Text("No automatic rate for one or more models.")
                         .font(.system(size: 10)).foregroundStyle(quiet).frame(height: 76, alignment: .center)
                 } else {
                     Chart(model.trendDays) { day in
-                        AreaMark(x: .value("Date", day.date), y: .value("Tokens", day.usage.totalTokens))
+                        AreaMark(x: .value("Date", day.date), y: .value(model.costTrend ? "Cost" : "Tokens", model.costTrend ? (day.cost ?? 0) : Double(day.usage.totalTokens)))
                             .foregroundStyle(blue.opacity(0.14))
-                        LineMark(x: .value("Date", day.date), y: .value("Tokens", day.usage.totalTokens))
-                            .foregroundStyle(blue).lineStyle(StrokeStyle(lineWidth: 1.5))
+                        LineMark(x: .value("Date", day.date), y: .value(model.costTrend ? "Cost" : "Tokens", model.costTrend ? (day.cost ?? 0) : Double(day.usage.totalTokens)))
+                            .foregroundStyle(model.costTrend ? .orange : blue).lineStyle(StrokeStyle(lineWidth: 1.5))
                     }
                     .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { AxisValueLabel(format: .dateTime.month(.abbreviated).day()).font(.system(size: 8)) } }
                     .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { AxisValueLabel().font(.system(size: 8)) } }

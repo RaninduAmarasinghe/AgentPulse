@@ -27,6 +27,12 @@ struct CodexUsageParser {
                 cwd = record.payload?.cwd ?? cwd
                 model = record.payload?.model ?? model
             }
+            // Recent Codex rollout logs record this metadata with the settings
+            // application event rather than `session_meta`.
+            if let settings = record.threadSettings ?? record.payload?.threadSettings {
+                cwd = settings.cwd ?? cwd
+                model = settings.model ?? model
+            }
             if let newModel = record.payload?.model { model = newModel }
             guard record.type == "event_msg", record.payload?.type == "token_count",
                   let timestamp = record.timestamp,
@@ -112,11 +118,27 @@ private struct AnalyticsCodexRecord: Decodable {
     let type: String?
     let timestamp: String?
     let payload: Payload?
+    let threadSettings: ThreadSettings?
+
+    enum CodingKeys: String, CodingKey {
+        case type, timestamp, payload
+        case threadSettings = "thread_settings"
+    }
     struct Payload: Decodable {
         let type: String?
         let cwd: String?
         let model: String?
+        let threadSettings: ThreadSettings?
         let info: Info?
+
+        enum CodingKeys: String, CodingKey {
+            case type, cwd, model, info
+            case threadSettings = "thread_settings"
+        }
+    }
+    struct ThreadSettings: Decodable {
+        let cwd: String?
+        let model: String?
     }
     struct Info: Decodable { let lastTokenUsage: Usage?; enum CodingKeys: String, CodingKey { case lastTokenUsage = "last_token_usage" } }
     struct Usage: Decodable {

@@ -136,13 +136,13 @@ struct DashboardView: View {
                     usageBreakdowns
                 }
                 usageCard("Spending", trailing: "ESTIMATE", tokenTotal: nil) {
-                    Text("Unavailable · pricing data not configured.").font(.system(size: 11)).foregroundStyle(secondary)
+                    spendingSummary
                 }
               }
               VStack(spacing: 12) {
                 usageCard("Agent usage", trailing: "CODEX", tokenTotal: model.selectedUsage.totalTokens) { usageBreakdowns }
                 usageCard("Spending", trailing: "ESTIMATE", tokenTotal: nil) {
-                    Text("Unavailable · pricing data not configured.").font(.system(size: 11)).foregroundStyle(secondary)
+                    spendingSummary
                 }
               }
             }
@@ -168,6 +168,17 @@ struct DashboardView: View {
             usageBreakdown("CACHED", value: model.selectedUsage.cachedInputTokens)
             usageBreakdown("OUTPUT", value: model.selectedUsage.outputTokens)
             usageBreakdown("REASONING", value: model.selectedUsage.reasoningOutputTokens)
+        }
+    }
+
+    @ViewBuilder private var spendingSummary: some View {
+        if let estimate = model.selectedCostEstimate {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(estimate.isComplete ? "" : "Partial · ")\(formatEstimatedCost(estimate.pricedCost))")
+                    .font(.system(size: 23, weight: .medium, design: .monospaced)).foregroundStyle(amber)
+                Text(estimate.isComplete ? "API-equivalent estimate from model rates." : "Unpriced models: \(estimate.unknownModels.joined(separator: ", "))")
+                    .font(.system(size: 10)).foregroundStyle(secondary)
+            }
         }
     }
 
@@ -230,7 +241,12 @@ struct DashboardView: View {
                 note: model.codexUsageToday == nil ? "dated usage unavailable" : "Codex event usage",
                 tint: amber
             )
-            metric("ESTIMATED COST", value: "—", note: "model pricing unavailable", tint: .white)
+            metric(
+                "ESTIMATED COST",
+                value: model.todayCostEstimate.map { formatEstimatedCost($0.pricedCost) } ?? "—",
+                note: model.todayCostEstimate.map { $0.isComplete ? "automatic API estimate" : "partial · unknown: \($0.unknownModels.joined(separator: ", "))" } ?? "no usage today",
+                tint: model.todayCostEstimate == nil ? .white : amber
+            )
         }
         .padding(.vertical, 16).background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
@@ -307,8 +323,7 @@ struct DashboardView: View {
                     }
                     usageCard("Spending", trailing: "ESTIMATES", tokenTotal: nil) {
                         VStack(alignment: .leading, spacing: 7) {
-                            Text("Unavailable").font(.system(size: 23, weight: .medium, design: .monospaced)).foregroundStyle(secondary)
-                            Text("No verified model pricing or billing data is configured.").font(.system(size: 10)).foregroundStyle(secondary)
+                            spendingSummary
                             Text("Local tokens are not subscription quota or charges.").font(.system(size: 10)).foregroundStyle(secondary)
                         }.padding(.horizontal, 14)
                     }
@@ -368,7 +383,7 @@ struct DashboardView: View {
                     }
                 }
             }
-            HStack { Text("Busiest: \(days.max(by: { $0.usage.totalTokens < $1.usage.totalTokens }).flatMap { $0.usage.totalTokens > 0 ? $0.date.formatted(date: .abbreviated, time: .omitted) : nil } ?? "—")").font(.system(size: 10)).foregroundStyle(secondary); Spacer(); if let selected = model.selectedHeatmapDate, let day = days.first(where: { Calendar.current.isDate($0.date, inSameDayAs: selected) }) { Text("\(selected.formatted(date: .abbreviated, time: .omitted)) · \(formatTokenCount(day.usage.totalTokens)) tokens · cost unavailable").font(.system(size: 10, design: .monospaced)).foregroundStyle(secondary) } }
+            HStack { Text("Busiest: \(days.max(by: { $0.usage.totalTokens < $1.usage.totalTokens }).flatMap { $0.usage.totalTokens > 0 ? $0.date.formatted(date: .abbreviated, time: .omitted) : nil } ?? "—")").font(.system(size: 10)).foregroundStyle(secondary); Spacer(); if let selected = model.selectedHeatmapDate, let day = days.first(where: { Calendar.current.isDate($0.date, inSameDayAs: selected) }) { Text("\(selected.formatted(date: .abbreviated, time: .omitted)) · \(formatTokenCount(day.usage.totalTokens)) tokens\(day.cost.map { " · \(formatEstimatedCost($0))" } ?? "")").font(.system(size: 10, design: .monospaced)).foregroundStyle(secondary) } }
         }.padding(15).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
@@ -397,7 +412,7 @@ struct DashboardView: View {
                 AreaMark(x: .value("Date", day.date), y: .value("Usage", model.costTrend ? (day.cost ?? 0) : Double(day.usage.totalTokens))).foregroundStyle((model.costTrend ? amber : green).opacity(0.16))
                 LineMark(x: .value("Date", day.date), y: .value("Usage", model.costTrend ? (day.cost ?? 0) : Double(day.usage.totalTokens))).foregroundStyle(model.costTrend ? amber : green).lineStyle(StrokeStyle(lineWidth: 2))
             }.chartXAxis { AxisMarks(values: .automatic(desiredCount: 6)) { AxisValueLabel().foregroundStyle(secondary) } }.chartYAxis { AxisMarks(position: .leading) }.frame(height: 145)
-            if model.costTrend { Text("Estimated cost is unavailable without configured model pricing.").font(.system(size: 10)).foregroundStyle(secondary) }
+            if model.costTrend && model.selectedEstimatedCost == nil { Text("Cost is unavailable until each model in this range has a configured rate.").font(.system(size: 10)).foregroundStyle(secondary) }
         }.padding(15).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
@@ -428,7 +443,7 @@ struct DashboardView: View {
             ForEach(groups.prefix(8)) { group in
                 VStack(alignment: .leading, spacing: 5) {
                     HStack { Text(group.name).font(.system(size: 11, weight: .medium)).lineLimit(1); Spacer(); Text("\(formatTokenCount(group.usage.totalTokens)) · \(Int(group.percentage.rounded()))%").font(.system(size: 9, design: .monospaced)).foregroundStyle(secondary) }
-                    Text(group.provider.isEmpty ? "Estimated cost unavailable" : "\(group.provider) · estimated cost unavailable").font(.system(size: 9)).foregroundStyle(secondary)
+                    Text(group.cost.map { "\(group.provider.isEmpty ? "" : "\(group.provider) · ")\(formatEstimatedCost($0)) estimated" } ?? (group.provider.isEmpty ? "Estimated cost unavailable" : "\(group.provider) · estimated cost unavailable")).font(.system(size: 9)).foregroundStyle(secondary)
                     GeometryReader { geometry in ZStack(alignment: .leading) { Capsule().fill(rule); Capsule().fill(blue).frame(width: max(3, geometry.size.width * group.percentage / 100)) } }.frame(height: 4)
                 }
             }

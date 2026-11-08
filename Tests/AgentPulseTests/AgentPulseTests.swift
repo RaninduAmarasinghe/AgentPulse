@@ -718,6 +718,54 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
     #expect(pricing.estimate(usage: usage, model: "unknown") == nil)
 }
 
+@Test func suppliedRateCatalogIncludesDetectedCodexModel() {
+    let pricing = ModelPricingService(rates: ModelPricingService.suppliedRateCatalog)
+    let usage = TokenUsage(inputTokens: 1_000_000, cachedInputTokens: 200_000, outputTokens: 100_000)
+
+    #expect(pricing.estimate(usage: usage, model: "gpt-6-luna") == 0.132)
+}
+
+@Test func usageAnalyticsReportsPartialCostAndUnknownModels() {
+    let date = Date(timeIntervalSince1970: 1_800_000_000)
+    let events = [
+        UsageEvent(id: "priced", date: date, provider: "Codex", model: " gpt-5.6-luna ", project: nil,
+                   usage: TokenUsage(inputTokens: 1_000_000, cachedInputTokens: 200_000, outputTokens: 100_000)),
+        UsageEvent(id: "unknown", date: date, provider: "Codex", model: "future-model", project: nil,
+                   usage: TokenUsage(inputTokens: 500_000, outputTokens: 10_000)),
+    ]
+    let analytics = UsageAnalytics(
+        events: events,
+        pricing: ModelPricingService(rates: ModelPricingService.suppliedRateCatalog),
+        calendar: .current
+    )
+
+    let estimate = analytics.costEstimate(events)
+    #expect(estimate?.pricedCost == 0.284)
+    #expect(estimate?.unknownModels == ["future-model"])
+    #expect(estimate?.isComplete == false)
+    #expect(analytics.estimate(events) == nil)
+}
+
+@Test func usageAnalyticsCalculatesCostOnlyWhenEveryEventHasConfiguredPricing() {
+    let date = Date(timeIntervalSince1970: 1_800_000_000)
+    let known = UsageEvent(
+        id: "known", date: date, provider: "Codex", model: "known", project: nil,
+        usage: TokenUsage(inputTokens: 1_000_000, cachedInputTokens: 200_000, outputTokens: 100_000)
+    )
+    let unknown = UsageEvent(
+        id: "unknown", date: date, provider: "Codex", model: "unknown", project: nil,
+        usage: TokenUsage(inputTokens: 1, totalTokens: 1)
+    )
+    let pricing = ModelPricingService(rates: [
+        "known": ModelRates(inputPerMillion: 2, outputPerMillion: 10, cachedInputPerMillion: 0.5, currency: "USD", source: "fixture")
+    ])
+    let analytics = UsageAnalytics(events: [known, unknown], pricing: pricing, calendar: .current)
+
+    #expect(analytics.estimate([known]) == 2.7)
+    #expect(analytics.estimate([known, unknown]) == nil)
+    #expect(analytics.estimate([]) == nil)
+}
+
 @Test func codexUsageParserIgnoresOtherRecordsAndMalformedLines() {
     let contents =
         #"not json"# + "\n"
@@ -726,6 +774,21 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
         + #"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":7,"total_tokens":7}}}}"#
 
     #expect(CodexUsageParser().parse(contents: contents).inputTokens == 7)
+}
+
+@Test func codexUsageParserReadsModelFromThreadSettings() throws {
+    let contents =
+        #"{"timestamp":"2026-11-02T10:00:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6-luna","cwd":"/work/agentpulse"}}}"#
+        + "\n"
+        + #"{"timestamp":"2026-11-02T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15}}}}"#
+    let url = try temporaryJSONL(contents)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+    let events = try CodexUsageParser().parseEvents(fileAt: url)
+
+    #expect(events.count == 1)
+    #expect(events[0].model == "gpt-6-luna")
+    #expect(events[0].project == "/work/agentpulse")
 }
 
 @Test func codexUsageParserRejectsCompressedJSONL() throws {

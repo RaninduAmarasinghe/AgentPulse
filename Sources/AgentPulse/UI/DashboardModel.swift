@@ -89,9 +89,17 @@ final class DashboardModel: ObservableObject {
         TimeTracker.duration(of: sessions, on: .now)
     }
 
-    var analytics: UsageAnalytics { UsageAnalytics(events: usageEvents, pricing: ModelPricingService(rates: [:]), calendar: .current) }
+    var analytics: UsageAnalytics { UsageAnalytics(events: usageEvents, pricing: ModelPricingService(rates: ModelPricingService.suppliedRateCatalog), calendar: .current) }
     var selectedUsageEvents: [UsageEvent] { analytics.filtered(range: usageRange, now: .now, customStart: customStart, customEnd: customEnd) }
     var selectedUsage: TokenUsage { analytics.total(selectedUsageEvents) }
+    var selectedEstimatedCost: Double? { analytics.estimate(selectedUsageEvents) }
+    var selectedCostEstimate: CostEstimate? { analytics.costEstimate(selectedUsageEvents) }
+    var todayEstimatedCost: Double? {
+        analytics.estimate(usageEvents.filter { Calendar.current.isDateInToday($0.date) })
+    }
+    var todayCostEstimate: CostEstimate? {
+        analytics.costEstimate(usageEvents.filter { Calendar.current.isDateInToday($0.date) })
+    }
     var heatmapDays: [DailyUsage] {
         let calendar = Calendar.current
         let end = calendar.startOfDay(for: .now)
@@ -168,6 +176,7 @@ final class DashboardModel: ObservableObject {
             persistenceNotice = "Codex usage logs could not be read. Session monitoring is still active."
         }
     }
+
 }
 
 func formatDuration(_ duration: TimeInterval) -> String {
@@ -183,4 +192,8 @@ func formatDuration(_ duration: TimeInterval) -> String {
 
 func formatTokenCount(_ count: Int) -> String {
     count.formatted(.number.locale(Locale(identifier: "en_US")))
+}
+
+func formatEstimatedCost(_ cost: Double) -> String {
+    cost.formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
 }
