@@ -85,7 +85,10 @@ final class TokenTracker {
             cachedInputTokens: max(0, usage.cachedInputTokens),
             outputTokens: max(0, usage.outputTokens),
             reasoningOutputTokens: max(0, usage.reasoningOutputTokens),
-            totalTokens: max(0, usage.totalTokens)
+            totalTokens: max(0, usage.totalTokens),
+            cacheCreation5mInputTokens: max(0, usage.cacheCreation5mInputTokens),
+            cacheCreation1hInputTokens: max(0, usage.cacheCreation1hInputTokens),
+            cacheCreationUnknownTTLInputTokens: max(0, usage.cacheCreationUnknownTTLInputTokens)
         )
     }
 
@@ -95,6 +98,9 @@ final class TokenTracker {
             || new.outputTokens < old.outputTokens
             || new.reasoningOutputTokens < old.reasoningOutputTokens
             || new.totalTokens < old.totalTokens
+            || new.cacheCreation5mInputTokens < old.cacheCreation5mInputTokens
+            || new.cacheCreation1hInputTokens < old.cacheCreation1hInputTokens
+            || new.cacheCreationUnknownTTLInputTokens < old.cacheCreationUnknownTTLInputTokens
     }
 
     private static func delta(from old: TokenUsage, to new: TokenUsage) -> TokenUsage {
@@ -103,7 +109,10 @@ final class TokenTracker {
             cachedInputTokens: new.cachedInputTokens - old.cachedInputTokens,
             outputTokens: new.outputTokens - old.outputTokens,
             reasoningOutputTokens: new.reasoningOutputTokens - old.reasoningOutputTokens,
-            totalTokens: new.totalTokens - old.totalTokens
+            totalTokens: new.totalTokens - old.totalTokens,
+            cacheCreation5mInputTokens: new.cacheCreation5mInputTokens - old.cacheCreation5mInputTokens,
+            cacheCreation1hInputTokens: new.cacheCreation1hInputTokens - old.cacheCreation1hInputTokens,
+            cacheCreationUnknownTTLInputTokens: new.cacheCreationUnknownTTLInputTokens - old.cacheCreationUnknownTTLInputTokens
         )
     }
 
@@ -117,7 +126,10 @@ final class TokenTracker {
             cachedInputTokens: sum(left.cachedInputTokens, right.cachedInputTokens),
             outputTokens: sum(left.outputTokens, right.outputTokens),
             reasoningOutputTokens: sum(left.reasoningOutputTokens, right.reasoningOutputTokens),
-            totalTokens: sum(left.totalTokens, right.totalTokens)
+            totalTokens: sum(left.totalTokens, right.totalTokens),
+            cacheCreation5mInputTokens: sum(left.cacheCreation5mInputTokens, right.cacheCreation5mInputTokens),
+            cacheCreation1hInputTokens: sum(left.cacheCreation1hInputTokens, right.cacheCreation1hInputTokens),
+            cacheCreationUnknownTTLInputTokens: sum(left.cacheCreationUnknownTTLInputTokens, right.cacheCreationUnknownTTLInputTokens)
         )
     }
 }

@@ -38,7 +38,8 @@ struct CodexUsageParser {
                   let timestamp = record.timestamp,
                   let date = fractional.date(from: timestamp) ?? standard.date(from: timestamp),
                   let value = record.payload?.info?.lastTokenUsage?.tokenUsage else { continue }
-            result.append(UsageEvent(id: "\(url.path)#\(index)", date: date, provider: "Codex", model: model, project: cwd, usage: value))
+            result.append(UsageEvent(id: "\(url.path)#\(index)", date: date, provider: "Codex", model: model, project: cwd,
+                                     usage: value, sessionID: url.deletingPathExtension().lastPathComponent))
         }
         return result
     }

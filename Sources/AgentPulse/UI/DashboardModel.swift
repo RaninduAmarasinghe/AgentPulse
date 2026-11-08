@@ -1,8 +1,9 @@
 import Foundation
 import Combine
 
-struct CodexUsageSnapshot: Sendable {
+struct AgentUsageSnapshot: Sendable {
     let fileCount: Int
+    let claudeFileCount: Int
     let events: [UsageEvent]
 }
 
@@ -20,15 +21,17 @@ final class DashboardModel: ObservableObject {
     @Published var selectedSection: Section = .overview
     @Published var appearance: DashboardAppearance = .system
     @Published var sessions: [AgentSession] = []
-    @Published var codexUsage = TokenUsage()
-    @Published var codexUsageToday: TokenUsage?
+    @Published var usageToday: TokenUsage?
     @Published var usageEvents: [UsageEvent] = []
     @Published var usageRange: UsageDateRange = .last30Days
+    @Published var providerFilter = "All providers"
+    @Published var modelFilter = "All models"
     @Published var customStart = Calendar.current.date(byAdding: .day, value: -29, to: .now) ?? .now
     @Published var customEnd = Date.now
     @Published var costTrend = false
     @Published var selectedHeatmapDate: Date?
     @Published var codexLogCount = 0
+    @Published var claudeLogCount = 0
     @Published var lastScanAt: Date?
     @Published var isScanning = false
     @Published var scanError: String?
@@ -38,6 +41,7 @@ final class DashboardModel: ObservableObject {
     private var refreshTask: Task<Void, Never>?
     private var lastUsageScanAt = Date.distantPast
     private let codexUsageCache = CodexUsageCache()
+    private let claudeUsageCache = ClaudeUsageCache()
     private let monitoringIntervalNanoseconds: UInt64
 
     init(monitoringIntervalNanoseconds: UInt64 = 2_000_000_000) {
@@ -90,10 +94,24 @@ final class DashboardModel: ObservableObject {
     }
 
     var analytics: UsageAnalytics { UsageAnalytics(events: usageEvents, pricing: ModelPricingService(rates: ModelPricingService.suppliedRateCatalog), calendar: .current) }
-    var selectedUsageEvents: [UsageEvent] { analytics.filtered(range: usageRange, now: .now, customStart: customStart, customEnd: customEnd) }
+    var availableProviders: [String] { ["All providers"] + Array(Set(usageEvents.map(\.providerID))).sorted() }
+    var availableModels: [String] { ["All models"] + Array(Set(usageEvents.compactMap(\.model))).sorted() }
+    var selectedUsageEvents: [UsageEvent] {
+        analytics.filtered(range: usageRange, now: .now, customStart: customStart, customEnd: customEnd).filter { event in
+            (providerFilter == "All providers" || event.providerID == providerFilter)
+                && (modelFilter == "All models" || event.model == modelFilter)
+        }
+    }
     var selectedUsage: TokenUsage { analytics.total(selectedUsageEvents) }
     var selectedEstimatedCost: Double? { analytics.estimate(selectedUsageEvents) }
     var selectedCostEstimate: CostEstimate? { analytics.costEstimate(selectedUsageEvents) }
+    var modelCostGroups: [ModelCostGroup] { analytics.modelCosts(selectedUsageEvents) }
+    var sessionCostGroups: [SessionCostGroup] { analytics.sessionCosts(selectedUsageEvents) }
+    var providerCostTotals: [(provider: String, cost: Double)] {
+        Dictionary(grouping: modelCostGroups.filter(\.isSupported), by: \.providerID)
+            .map { ($0.key, $0.value.compactMap(\.estimatedCost).reduce(0, +)) }
+            .sorted { $0.provider < $1.provider }
+    }
     var todayEstimatedCost: Double? {
         analytics.estimate(usageEvents.filter { Calendar.current.isDateInToday($0.date) })
     }
@@ -162,16 +180,18 @@ final class DashboardModel: ObservableObject {
         lastUsageScanAt = .now
         do {
             let usageCache = codexUsageCache
+            let claudeCache = claudeUsageCache
             let snapshot = try await Task.detached(priority: .utility) {
-                let files = try CodexSessionFileDiscovery().discover()
-                let events = try usageCache.load(files: files)
-                return CodexUsageSnapshot(fileCount: files.count, events: events)
+                let codexFiles = try CodexSessionFileDiscovery().discover()
+                let claudeFiles = try ClaudeSessionFileDiscovery().discover()
+                let events = try usageCache.load(files: codexFiles) + claudeCache.load(files: claudeFiles)
+                return AgentUsageSnapshot(fileCount: codexFiles.count, claudeFileCount: claudeFiles.count, events: events)
             }.value
             usageEvents = snapshot.events
-            codexUsage = analytics.total(snapshot.events)
             let todayEvents = snapshot.events.filter { Calendar.current.isDateInToday($0.date) }
-            codexUsageToday = todayEvents.isEmpty ? nil : analytics.total(todayEvents)
+            usageToday = todayEvents.isEmpty ? nil : analytics.total(todayEvents)
             codexLogCount = snapshot.fileCount
+            claudeLogCount = snapshot.claudeFileCount
         } catch {
             persistenceNotice = "Codex usage logs could not be read. Session monitoring is still active."
         }

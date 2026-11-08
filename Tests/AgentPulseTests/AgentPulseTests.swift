@@ -746,6 +746,136 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
     #expect(analytics.estimate(events) == nil)
 }
 
+@Test func analyticsGroupsModelsAndCostsAcrossProvidersIndependently() {
+    let date = Date(timeIntervalSince1970: 1_800_000_000)
+    let rates: [String: ModelRates] = [
+        "open-model": ModelRates(inputPerMillion: 1, outputPerMillion: 3, cachedInputPerMillion: 0.2, currency: "USD", source: "fixture", providerID: "openai", status: .verified),
+        "claude-model": ModelRates(inputPerMillion: 2, outputPerMillion: 8, cachedInputPerMillion: 0.4, currency: "USD", source: "fixture", providerID: "anthropic", status: .verified),
+    ]
+    let events = [
+        UsageEvent(id: "o", date: date, provider: "Codex", model: "open-model", project: nil, usage: TokenUsage(inputTokens: 1_000_000, cachedInputTokens: 500_000, outputTokens: 100_000)),
+        UsageEvent(id: "a", date: date, provider: "Claude Code", model: "claude-model", project: nil, usage: TokenUsage(inputTokens: 1_000_000, cachedInputTokens: 500_000, outputTokens: 100_000)),
+    ]
+    let analytics = UsageAnalytics(events: events, pricing: ModelPricingService(rates: rates), calendar: .current)
+    let groups = analytics.modelCosts(events)
+
+    #expect(groups.count == 2)
+    #expect(groups.first(where: { $0.providerID == "openai" })?.estimatedCost == 0.9)
+    #expect(groups.first(where: { $0.providerID == "anthropic" })?.estimatedCost == 2.0)
+}
+
+@Test func modelIdentifierResolverUsesExactProviderAndVerifiedAliasOnly() {
+    let rates = [
+        "provider-model-2026-01-01": ModelRates(
+            inputPerMillion: 1, outputPerMillion: 2, cachedInputPerMillion: 0.5,
+            currency: "USD", source: "fixture", providerID: "openai",
+            aliases: ["provider-model-latest"], status: .verified
+        )
+    ]
+    let resolver = ModelIdentifierResolver(rates: rates)
+
+    #expect(resolver.resolve(providerID: "openai", rawModelID: "provider-model-2026-01-01") == "provider-model-2026-01-01")
+    #expect(resolver.resolve(providerID: "openai", rawModelID: "provider-model-latest") == "provider-model-2026-01-01")
+    #expect(resolver.resolve(providerID: "anthropic", rawModelID: "provider-model-latest") == nil)
+    #expect(resolver.resolve(providerID: "openai", rawModelID: "provider-model-2026-01-02") == nil)
+}
+
+@Test func claudeParserExtractsOnlyUsageMetadataAndSessionIdentity() throws {
+    let contents = #"{"type":"assistant","uuid":"msg-1","sessionId":"session-1","timestamp":"2026-11-08T10:00:00.000Z","message":{"role":"assistant","model":"claude-opus-5-5","usage":{"input_tokens":100,"output_tokens":40,"cache_read_input_tokens":200,"cache_creation_input_tokens":50,"cache_creation":{"ephemeral_5m_input_tokens":30,"ephemeral_1h_input_tokens":20}}}}"#
+    let url = try temporaryJSONL(contents)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+    let events = try ClaudeUsageParser().parseEvents(fileAt: url)
+    #expect(events.count == 1)
+    #expect(events[0].providerID == "anthropic")
+    #expect(events[0].codingAgent == "Claude Code")
+    #expect(events[0].model == "claude-opus-5-5")
+    #expect(events[0].sessionID == "session-1")
+    #expect(events[0].usage.inputTokens == 100)
+    #expect(events[0].usage.cachedInputTokens == 200)
+    #expect(events[0].usage.cacheCreation5mInputTokens == 30)
+    #expect(events[0].usage.cacheCreation1hInputTokens == 20)
+    #expect(events[0].usage.cacheCreationUnknownTTLInputTokens == 0)
+    #expect(events[0].usage.outputTokens == 40)
+    #expect(events[0].usage.totalTokens == 390)
+}
+
+@Test func claudeParserMarksAggregateCacheWritesWithoutTTLUnpriceable() throws {
+    let contents = #"{"type":"assistant","uuid":"msg-2","sessionId":"session-2","timestamp":"2026-11-08T10:00:00Z","message":{"model":"claude-sonnet-5-5","usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":12,"cache_read_input_tokens":8}}}"#
+    let url = try temporaryJSONL(contents)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+    let event = try ClaudeUsageParser().parseEvents(fileAt: url).first
+    #expect(event?.usage.cacheCreationUnknownTTLInputTokens == 12)
+    #expect(ModelPricingService(rates: ModelPricingService.suppliedRateCatalog)
+        .estimate(usage: event!.usage, model: event!.model!, providerID: "anthropic") == nil)
+}
+
+@Test func claudeParserDeduplicatesRepeatedAssistantMessageAndIgnoresOtherRecords() throws {
+    let assistant = #"{"type":"assistant","uuid":"same-message","sessionId":"session-3","timestamp":"2026-11-08T10:00:00Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":4}}}"#
+    let contents = #"{"type":"user","uuid":"user-message","timestamp":"2026-11-08T09:59:00Z","message":{"role":"user"}}"# + "\n" + assistant + "\n" + assistant
+    let url = try temporaryJSONL(contents)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+    let events = try ClaudeUsageParser().parseEvents(fileAt: url)
+    #expect(events.count == 1)
+    #expect(events[0].usage.inputTokens == 10)
+    #expect(events[0].usage.outputTokens == 4)
+}
+
+@Test func claudeSessionDiscoveryFindsJSONLWithoutReadingOtherFiles() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("ClaudeUsageFixture-\(UUID().uuidString)", isDirectory: true)
+    let project = root.appendingPathComponent("projects/project-key", isDirectory: true)
+    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let transcript = project.appendingPathComponent("session-123.jsonl")
+    let other = project.appendingPathComponent("settings.json")
+    try Data().write(to: transcript)
+    try Data().write(to: other)
+
+    let found = try ClaudeSessionFileDiscovery(projectsDirectoryURL: root.appendingPathComponent("projects")).discover()
+    #expect(found.map(\.lastPathComponent) == ["session-123.jsonl"])
+}
+
+@Test func claudeUsagePricesCacheReadsAndBothWriteTTLsSeparately() {
+    let usage = TokenUsage(inputTokens: 500_000, cachedInputTokens: 500_000, outputTokens: 50_000,
+                           cacheCreation5mInputTokens: 100_000, cacheCreation1hInputTokens: 200_000)
+    let service = ModelPricingService(rates: ModelPricingService.suppliedRateCatalog)
+    #expect(ModelIdentifierResolver(rates: rates).resolve(providerID: "anthropic", rawModelID: "claude-opus-5-5") == "claude-opus-5-5")
+    #expect(service.estimate(usage: usage, model: "claude-opus-5-5", providerID: "anthropic") == 5.2)
+    #expect(service.estimate(usage: usage, model: "claude-opus-5-5", providerID: "openai") == nil)
+}
+
+@Test func claudeHaikuLongContextUsesOfficialTieredRates() {
+    let service = ModelPricingService(rates: ModelPricingService.suppliedRateCatalog)
+    let usage = TokenUsage(inputTokens: 100_001, outputTokens: 1)
+    #expect(service.estimate(usage: usage, model: "claude-haiku-5-5", providerID: "anthropic") == 0.050003)
+}
+
+@Test func unifiedAnalyticsAggregatesCodexAndClaudePerProviderAndSession() {
+    let date = Date(timeIntervalSince1970: 1_800_000_000)
+    let rates = ModelPricingService.suppliedRateCatalog
+    let events = [
+        UsageEvent(id: "codex-one", date: date, provider: "Codex", model: "gpt-6-luna", project: nil,
+                   usage: TokenUsage(inputTokens: 1_000_000, outputTokens: 100_000), sessionID: "codex-session"),
+        UsageEvent(id: "claude-one", date: date, provider: "Claude Code", model: "claude-sonnet-5-5", project: nil,
+                   usage: TokenUsage(inputTokens: 1_000_000, outputTokens: 100_000), sessionID: "claude-session"),
+    ]
+    let analytics = UsageAnalytics(events: events, pricing: ModelPricingService(rates: rates), calendar: .current)
+    #expect(analytics.total(events).inputTokens == 2_000_000)
+    #expect(analytics.modelCosts(events).count == 2)
+    #expect(analytics.sessionCosts(events).count == 2)
+    #expect(analytics.sessionCosts(events).first(where: { $0.sessionID == "claude-session" })?.estimatedCost == 3)
+    #expect(analytics.monthly(events).count == 1)
+}
+
+@Test func tokenUsageDecodesHistoricalRecordsWithoutCacheWriteFields() throws {
+    let data = #"{"input_tokens":4,"cached_input_tokens":2,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":5}"#.data(using: .utf8)!
+    let usage = try JSONDecoder().decode(TokenUsage.self, from: data)
+    #expect(usage.cacheCreationInputTokens == 0)
+    #expect(usage.totalTokens == 5)
+}
+
 @Test func usageAnalyticsCalculatesCostOnlyWhenEveryEventHasConfiguredPricing() {
     let date = Date(timeIntervalSince1970: 1_800_000_000)
     let known = UsageEvent(

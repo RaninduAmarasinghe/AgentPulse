@@ -7,6 +7,25 @@ struct UsageEvent: Identifiable, Equatable, Sendable {
     let model: String?
     let project: String?
     let usage: TokenUsage
+    let sessionID: String?
+    var codingAgent: String { provider }
+    var providerID: String {
+        switch provider {
+        case "Claude Code": "anthropic"
+        case "Codex": "openai"
+        default: provider.lowercased()
+        }
+    }
+
+    init(id: String, date: Date, provider: String, model: String?, project: String?, usage: TokenUsage, sessionID: String? = nil) {
+        self.id = id
+        self.date = date
+        self.provider = provider
+        self.model = model
+        self.project = project
+        self.usage = usage
+        self.sessionID = sessionID
+    }
 }
 
 /// Keeps parsed event snapshots for unchanged local rollout files between scans.
@@ -19,6 +38,26 @@ final class CodexUsageCache: @unchecked Sendable {
         let currentPaths = Set(files.map(\.path))
         snapshots = snapshots.filter { currentPaths.contains($0.key) }
         let parser = CodexUsageParser()
+        for file in files {
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            let size = attributes[.size] as? Int ?? -1
+            let modified = attributes[.modificationDate] as? Date ?? .distantPast
+            if let cached = snapshots[file.path], cached.size == size, cached.modified == modified { continue }
+            snapshots[file.path] = (size, modified, try parser.parseEvents(fileAt: file))
+        }
+        return snapshots.values.flatMap(\.events).sorted { $0.date < $1.date }
+    }
+}
+
+final class ClaudeUsageCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var snapshots: [String: (size: Int, modified: Date, events: [UsageEvent])] = [:]
+
+    func load(files: [URL]) throws -> [UsageEvent] {
+        lock.lock(); defer { lock.unlock() }
+        let currentPaths = Set(files.map(\.path))
+        snapshots = snapshots.filter { currentPaths.contains($0.key) }
+        let parser = ClaudeUsageParser()
         for file in files {
             let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
             let size = attributes[.size] as? Int ?? -1
@@ -77,6 +116,26 @@ struct CostEstimate: Equatable, Sendable {
     var isComplete: Bool { unknownModels.isEmpty }
 }
 
+struct ModelCostGroup: Identifiable, Sendable {
+    let id: String
+    let providerID: String
+    let modelID: String
+    let codingAgent: String
+    let usage: TokenUsage
+    let estimatedCost: Double?
+    let isSupported: Bool
+    let isModelKnown: Bool
+}
+
+struct SessionCostGroup: Identifiable, Sendable {
+    let id: String
+    let sessionID: String
+    let providerID: String
+    let codingAgent: String
+    let usage: TokenUsage
+    let estimatedCost: Double?
+}
+
 struct UsageAnalytics {
     let events: [UsageEvent]
     let pricing: ModelPricingService
@@ -132,6 +191,16 @@ struct UsageAnalytics {
         return result
     }
 
+    func monthly(_ events: [UsageEvent]) -> [DailyUsage] {
+        let groups = Dictionary(grouping: events) { event -> Date in
+            let components = calendar.dateComponents([.year, .month], from: event.date)
+            return calendar.date(from: components) ?? calendar.startOfDay(for: event.date)
+        }
+        return groups.map { month, rows in
+            DailyUsage(date: month, usage: total(rows), cost: estimate(rows))
+        }.sorted { $0.date < $1.date }
+    }
+
     func estimate(_ events: [UsageEvent]) -> Double? {
         guard !events.isEmpty else { return nil }
         return costEstimate(events).flatMap { $0.isComplete ? $0.pricedCost : nil }
@@ -143,14 +212,46 @@ struct UsageAnalytics {
         var unknown = Set<String>()
         for event in events {
             guard let model = event.model,
-                  let resolved = pricing.resolvedModelID(model),
-                  let cost = pricing.estimate(usage: event.usage, model: resolved) else {
+                  let cost = pricing.estimate(usage: event.usage, model: model, providerID: event.providerID) else {
                 unknown.insert(event.model ?? "Unknown model (metadata missing)")
                 continue
             }
             sum += cost
         }
         return CostEstimate(pricedCost: sum, unknownModels: unknown.sorted())
+    }
+
+    func modelCosts(_ events: [UsageEvent]) -> [ModelCostGroup] {
+        let groups = Dictionary(grouping: events, by: { "\($0.providerID)|\($0.model ?? "<missing>")|\($0.codingAgent)" })
+        return groups.map { key, rows in
+            let parts = key.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            let usage = total(rows)
+            let model = parts[1]
+            let modelKnown = model != "<missing>"
+                && pricing.resolvedModelID(model, providerID: parts[0]) != nil
+            let eventCosts = rows.compactMap { pricing.estimate(usage: $0.usage, model: model, providerID: parts[0]) }
+            let isSupported = modelKnown && eventCosts.count == rows.count
+            let cost = isSupported ? eventCosts.reduce(0, +) : nil
+            return ModelCostGroup(id: key, providerID: parts[0], modelID: model, codingAgent: parts[2], usage: usage,
+                                  estimatedCost: cost, isSupported: isSupported, isModelKnown: modelKnown)
+        }.sorted { $0.usage.totalTokens > $1.usage.totalTokens }
+    }
+
+    func sessionCosts(_ events: [UsageEvent]) -> [SessionCostGroup] {
+        Dictionary(grouping: events, by: { "\($0.providerID)|\($0.sessionID ?? $0.id)" })
+            .map { key, rows in
+                let usage = total(rows)
+                let sessionID = rows.first?.sessionID ?? rows.first?.id ?? key
+                return SessionCostGroup(
+                    id: key,
+                    sessionID: sessionID,
+                    providerID: rows.first?.providerID ?? "unknown",
+                    codingAgent: rows.first?.codingAgent ?? "Unknown agent",
+                    usage: usage,
+                    estimatedCost: estimate(rows)
+                )
+            }
+            .sorted { $0.usage.totalTokens > $1.usage.totalTokens }
     }
 
     private func grouped(_ events: [UsageEvent], key: (UsageEvent) -> String, provider: (UsageEvent) -> String) -> [UsageGroup] {

@@ -122,17 +122,25 @@ struct DashboardView: View {
     private var usageOverview: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                sectionHeading("Usage", trailing: "LOCAL CODEX EVENTS")
+                sectionHeading("Usage", trailing: "LOCAL CODEX + CLAUDE EVENTS")
                 Picker("Date range", selection: $model.usageRange) {
                     ForEach(UsageDateRange.allCases) { Text($0.title).tag($0) }
                 }.labelsHidden().frame(width: 126)
+            }
+            HStack(spacing: 8) {
+                Picker("Provider", selection: $model.providerFilter) {
+                    ForEach(model.availableProviders, id: \.self) { Text($0 == "All providers" ? $0 : $0.capitalized).tag($0) }
+                }.labelsHidden().frame(width: 130)
+                Picker("Model", selection: $model.modelFilter) {
+                    ForEach(model.availableModels, id: \.self) { Text($0).tag($0) }
+                }.labelsHidden().frame(maxWidth: 220)
             }
             if model.usageRange == .custom {
                 HStack { DatePicker("From", selection: $model.customStart, displayedComponents: .date); DatePicker("Through", selection: $model.customEnd, displayedComponents: .date) }.font(.system(size: 11))
             }
             ViewThatFits(in: .horizontal) {
               HStack(spacing: 12) {
-                usageCard("Agent usage", trailing: "CODEX", tokenTotal: model.selectedUsage.totalTokens) {
+                usageCard("Agent usage", trailing: "CODEX + CLAUDE", tokenTotal: model.selectedUsage.totalTokens) {
                     usageBreakdowns
                 }
                 usageCard("Spending", trailing: "ESTIMATE", tokenTotal: nil) {
@@ -140,12 +148,13 @@ struct DashboardView: View {
                 }
               }
               VStack(spacing: 12) {
-                usageCard("Agent usage", trailing: "CODEX", tokenTotal: model.selectedUsage.totalTokens) { usageBreakdowns }
+                usageCard("Agent usage", trailing: "CODEX + CLAUDE", tokenTotal: model.selectedUsage.totalTokens) { usageBreakdowns }
                 usageCard("Spending", trailing: "ESTIMATE", tokenTotal: nil) {
                     spendingSummary
                 }
               }
             }
+            modelCostBreakdown
             heatmapSection
             trendSection
             ViewThatFits(in: .horizontal) {
@@ -162,10 +171,46 @@ struct DashboardView: View {
         }
     }
 
+    private var modelCostBreakdown: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeading("Model cost breakdown", trailing: "PER MODEL · USD API ESTIMATE")
+            if !model.providerCostTotals.isEmpty {
+                HStack(spacing: 18) {
+                    ForEach(model.providerCostTotals, id: \.provider) { item in
+                        Text("\(item.provider == "openai" ? "OpenAI" : item.provider == "anthropic" ? "Anthropic" : item.provider)  \(formatEstimatedCost(item.cost))")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundStyle(amber)
+                    }
+                }
+            }
+            HStack {
+                Text("Provider / agent / model"); Spacer(); Text("INPUT"); Text("OUTPUT"); Text("COST")
+            }.font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(secondary)
+            ForEach(model.modelCostGroups) { group in
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(group.providerID == "openai" ? "OpenAI" : group.providerID == "anthropic" ? "Anthropic" : group.providerID) · \(group.codingAgent) · \(group.modelID)")
+                            .font(.system(size: 10, weight: .medium)).lineLimit(1)
+                        if !group.isSupported {
+                            Text(group.isModelKnown ? "Usage pricing unavailable" : "Unknown model · cost unavailable")
+                                .font(.system(size: 9)).foregroundStyle(.orange)
+                        }
+                    }
+                    Spacer(minLength: 6)
+                    Text(formatTokenCount(group.usage.inputTokens)).frame(width: 84, alignment: .trailing)
+                    Text(formatTokenCount(group.usage.outputTokens)).frame(width: 72, alignment: .trailing)
+                    Text(group.estimatedCost.map(formatEstimatedCost) ?? "—").frame(width: 76, alignment: .trailing)
+                }.font(.system(size: 9, design: .monospaced))
+                Rectangle().fill(rule).frame(height: 1)
+            }
+            if model.modelCostGroups.isEmpty { Text("No model usage in this date range.").font(.system(size: 10)).foregroundStyle(secondary) }
+        }.padding(14).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     private var usageBreakdowns: some View {
         HStack(spacing: 0) {
             usageBreakdown("INPUT", value: model.selectedUsage.inputTokens)
             usageBreakdown("CACHED", value: model.selectedUsage.cachedInputTokens)
+            usageBreakdown("CACHE WRITE", value: model.selectedUsage.cacheCreationInputTokens)
             usageBreakdown("OUTPUT", value: model.selectedUsage.outputTokens)
             usageBreakdown("REASONING", value: model.selectedUsage.reasoningOutputTokens)
         }
@@ -187,7 +232,7 @@ struct DashboardView: View {
             sectionHeading("Data sources", trailing: "ON THIS MAC")
             coverageRow(name: "Codex", detail: "Dated token deltas from local rollout logs", state: model.codexLogCount > 0 ? "READING" : "NO LOGS", tint: model.codexLogCount > 0 ? green : secondary)
             Rectangle().fill(rule).frame(height: 1)
-            coverageRow(name: "Claude Code", detail: "Session detection available; token usage unavailable", state: "TOKENS N/A", tint: secondary)
+            coverageRow(name: "Claude Code", detail: "Usage metadata from local session JSONL", state: model.claudeLogCount > 0 ? "READING" : "NO LOGS", tint: model.claudeLogCount > 0 ? green : secondary)
         }.padding(15).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
@@ -237,8 +282,8 @@ struct DashboardView: View {
             metric("ACTIVE SESSIONS", value: String(model.activeAgentCount), note: "logical sessions", tint: model.activeAgentCount > 0 ? green : .white)
             metric(
                 "TOKENS TODAY",
-                value: model.codexUsageToday.map { formatTokenCount($0.totalTokens) } ?? "—",
-                note: model.codexUsageToday == nil ? "dated usage unavailable" : "Codex event usage",
+                value: model.usageToday.map { formatTokenCount($0.totalTokens) } ?? "—",
+                note: model.usageToday == nil ? "dated usage unavailable" : "Codex + Claude Code events",
                 tint: amber
             )
             metric(
@@ -302,7 +347,7 @@ struct DashboardView: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 7) {
                         Text("Usage analytics").font(.system(size: 25, weight: .semibold, design: .rounded)).tracking(-0.6)
-                        Text("REAL TOKEN EVENTS · LOCAL CODEX LOGS").font(.system(size: 9, weight: .medium, design: .monospaced)).tracking(1).foregroundStyle(secondary)
+                        Text("REAL TOKEN EVENTS · LOCAL CODEX + CLAUDE LOGS").font(.system(size: 9, weight: .medium, design: .monospaced)).tracking(1).foregroundStyle(secondary)
                     }
                     Spacer()
                     Picker("Date range", selection: $model.usageRange) {
@@ -312,11 +357,20 @@ struct DashboardView: View {
                 if model.usageRange == .custom {
                     HStack { DatePicker("From", selection: $model.customStart, displayedComponents: .date); DatePicker("Through", selection: $model.customEnd, displayedComponents: .date) }.font(.system(size: 11))
                 }
+                HStack(spacing: 8) {
+                    Picker("Provider", selection: $model.providerFilter) {
+                        ForEach(model.availableProviders, id: \.self) { Text($0 == "All providers" ? $0 : $0.capitalized).tag($0) }
+                    }.labelsHidden().frame(width: 130)
+                    Picker("Model", selection: $model.modelFilter) {
+                        ForEach(model.availableModels, id: \.self) { Text($0).tag($0) }
+                    }.labelsHidden().frame(maxWidth: 220)
+                }
                 HStack(spacing: 12) {
-                    usageCard("Agent usage", trailing: "CODEX · LOCAL", tokenTotal: model.selectedUsage.totalTokens) {
+                    usageCard("Agent usage", trailing: "CODEX + CLAUDE · LOCAL", tokenTotal: model.selectedUsage.totalTokens) {
                         HStack(spacing: 0) {
                             usageBreakdown("INPUT", value: model.selectedUsage.inputTokens)
                             usageBreakdown("CACHED", value: model.selectedUsage.cachedInputTokens)
+                            usageBreakdown("CACHE WRITE", value: model.selectedUsage.cacheCreationInputTokens)
                             usageBreakdown("OUTPUT", value: model.selectedUsage.outputTokens)
                             usageBreakdown("REASONING", value: model.selectedUsage.reasoningOutputTokens)
                         }
@@ -334,11 +388,12 @@ struct DashboardView: View {
                     groupsSection("Models", groups: model.analytics.models(model.selectedUsageEvents), empty: "Model identifiers are not recorded for these events.")
                     groupsSection("Projects", groups: model.analytics.projects(model.selectedUsageEvents), empty: "No usage records in this range.")
                 }
+                modelCostBreakdown
                 VStack(alignment: .leading, spacing: 10) {
                     sectionHeading("Source coverage", trailing: "LOCAL DATA")
                     coverageRow(name: "Codex", detail: "Dated token deltas from rollout JSONL", state: model.codexLogCount > 0 ? "READING" : "NO LOGS", tint: model.codexLogCount > 0 ? green : secondary)
                     Rectangle().fill(rule).frame(height: 1)
-                    coverageRow(name: "Claude Code", detail: "Session detection available; token usage unavailable", state: "TOKENS N/A", tint: secondary)
+                    coverageRow(name: "Claude Code", detail: "Assistant usage metadata from local session JSONL", state: model.claudeLogCount > 0 ? "READING" : "NO LOGS", tint: model.claudeLogCount > 0 ? green : secondary)
                     Rectangle().fill(rule).frame(height: 1)
                     sectionHeading("Now", trailing: "PROCESS SESSION STATUS")
                     if model.activeSessionDisplayModels.isEmpty {
