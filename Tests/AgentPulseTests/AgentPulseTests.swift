@@ -840,7 +840,8 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
 @Test func claudeUsagePricesCacheReadsAndBothWriteTTLsSeparately() {
     let usage = TokenUsage(inputTokens: 500_000, cachedInputTokens: 500_000, outputTokens: 50_000,
                            cacheCreation5mInputTokens: 100_000, cacheCreation1hInputTokens: 200_000)
-    let service = ModelPricingService(rates: ModelPricingService.suppliedRateCatalog)
+    let rates = ModelPricingService.suppliedRateCatalog
+    let service = ModelPricingService(rates: rates)
     #expect(ModelIdentifierResolver(rates: rates).resolve(providerID: "anthropic", rawModelID: "claude-opus-5-5") == "claude-opus-5-5")
     #expect(service.estimate(usage: usage, model: "claude-opus-5-5", providerID: "anthropic") == 5.2)
     #expect(service.estimate(usage: usage, model: "claude-opus-5-5", providerID: "openai") == nil)
