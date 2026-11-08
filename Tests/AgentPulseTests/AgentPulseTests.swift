@@ -853,6 +853,32 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
     #expect(service.estimate(usage: usage, model: "claude-haiku-5-5", providerID: "anthropic") == 0.050003)
 }
 
+@Test func claudeParserIgnoresMalformedUnsupportedAndMissingUsageRecords() throws {
+    let unsupported = #"{"type":"user","uuid":"user-1","timestamp":"2026-11-08T10:00:00Z","message":{"role":"user","model":"claude-opus-5-5"}}"#
+    let noUsage = #"{"type":"assistant","uuid":"assistant-no-usage","sessionId":"session-4","timestamp":"2026-11-08T10:01:00Z","message":{"model":"claude-opus-5-5"}}"#
+    let malformed = #"{"type":"assistant","message":{"model": "unterminated"}"#
+    let url = try temporaryJSONL(unsupported + "\n" + noUsage + "\n" + malformed)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+    #expect(try ClaudeUsageParser().parseEvents(fileAt: url).isEmpty)
+}
+
+@Test func claudeParserUsesFilenameSessionIDAndParsesTimestamp() throws {
+    let content = #"{"type":"assistant","uuid":"message-1","timestamp":"2026-11-08T10:00:00.250Z","message":{"model":"claude-sonnet-5-5","usage":{"input_tokens":4,"output_tokens":2}}}"#
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ClaudeSessionFixture-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("session-fallback.jsonl")
+    try content.write(to: url, atomically: true, encoding: .utf8)
+
+    let event = try ClaudeUsageParser().parseEvents(fileAt: url).first
+    let expectedFormatter = ISO8601DateFormatter()
+    expectedFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    #expect(event?.sessionID == "session-fallback")
+    #expect(event?.date == expectedFormatter.date(from: "2026-11-08T10:00:00.250Z"))
+}
+
 @Test func unifiedAnalyticsAggregatesCodexAndClaudePerProviderAndSession() {
     let date = Date(timeIntervalSince1970: 1_800_000_000)
     let rates = ModelPricingService.suppliedRateCatalog
@@ -875,6 +901,81 @@ private func temporaryJSONL(_ contents: String, extension fileExtension: String 
     let usage = try JSONDecoder().decode(TokenUsage.self, from: data)
     #expect(usage.cacheCreationInputTokens == 0)
     #expect(usage.totalTokens == 5)
+}
+
+@Test func unavailableCataloguePricingStaysUnavailable() {
+    let rates = ["disabled": ModelRates(inputPerMillion: 1, outputPerMillion: 2,
+        cachedInputPerMillion: nil, currency: "USD", source: "fixture", providerID: "openai",
+        status: .unavailable)]
+    let usage = TokenUsage(inputTokens: 1_000_000)
+    let service = ModelPricingService(rates: rates)
+    let event = UsageEvent(id: "disabled", date: Date(timeIntervalSince1970: 1_800_000_000),
+        provider: "Codex", model: "disabled", project: nil, usage: usage)
+    let analytics = UsageAnalytics(events: [event], pricing: service, calendar: .current)
+
+    #expect(service.estimate(usage: usage, model: "disabled", providerID: "openai") == nil)
+    #expect(analytics.estimate([event]) == nil)
+    #expect(analytics.modelCosts([event]).first?.estimatedCost == nil)
+    #expect(analytics.modelCosts([event]).first?.isModelKnown == true)
+}
+
+@Test func tokenUsageAndTrackerSaturateCountersAtIntegerMax() throws {
+    var sum = TokenUsage(inputTokens: .max)
+    sum.add(TokenUsage(inputTokens: 1))
+    #expect(sum.inputTokens == .max)
+
+    let tracker = try TokenTracker()
+    let session = UUID()
+    _ = try tracker.recordCumulativeSnapshot(
+        TokenUsage(inputTokens: .max, outputTokens: 10, totalTokens: .max), for: session)
+    let reset = try tracker.recordCumulativeSnapshot(
+        TokenUsage(inputTokens: .max, outputTokens: 5, totalTokens: .max), for: session)
+    #expect(reset.counterReset)
+    #expect(tracker.accumulatedUsage(for: session).inputTokens == .max)
+}
+
+@Test func analyticsDailyMonthlyAndAllTimeCostsReconcileAtCalendarBoundaries() {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    let jan31 = calendar.date(from: DateComponents(year: 2026, month: 1, day: 31, hour: 23, minute: 59))!
+    let feb1 = calendar.date(from: DateComponents(year: 2026, month: 2, day: 1, hour: 0, minute: 1))!
+    let events = [
+        UsageEvent(id: "jan", date: jan31, provider: "Codex", model: "metered", project: nil,
+                   usage: TokenUsage(inputTokens: 1_000_000, totalTokens: 1_000_000), sessionID: "s1"),
+        UsageEvent(id: "feb", date: feb1, provider: "Codex", model: "metered", project: nil,
+                   usage: TokenUsage(inputTokens: 2_000_000, totalTokens: 2_000_000), sessionID: "s1"),
+    ]
+    let rates = ["metered": ModelRates(inputPerMillion: 1, outputPerMillion: 2,
+        cachedInputPerMillion: nil, currency: "USD", source: "fixture", providerID: "openai", status: .verified)]
+    let analytics = UsageAnalytics(events: events, pricing: ModelPricingService(rates: rates), calendar: calendar)
+
+    let daily = analytics.daily(events, from: jan31, through: feb1)
+    let monthly = analytics.monthly(events)
+    #expect(daily.count == 2)
+    #expect(daily.map(\.cost) == [1, 2])
+    #expect(monthly.count == 2)
+    #expect(monthly.map(\.cost) == [1, 2])
+    #expect(analytics.estimate(events) == 3)
+    #expect(analytics.sessionCosts(events).first?.estimatedCost == 3)
+}
+
+@Test @MainActor func dashboardProviderModelAndDateFiltersApplyToSelectedTotals() {
+    let dashboard = DashboardModel(monitoringIntervalNanoseconds: 1)
+    let date = Date(timeIntervalSince1970: 1_800_000_000)
+    dashboard.usageEvents = [
+        UsageEvent(id: "codex", date: date, provider: "Codex", model: "gpt-6-luna", project: nil,
+                   usage: TokenUsage(inputTokens: 10, totalTokens: 10)),
+        UsageEvent(id: "claude", date: date, provider: "Claude Code", model: "claude-opus-5-5", project: nil,
+                   usage: TokenUsage(inputTokens: 20, totalTokens: 20)),
+    ]
+    dashboard.usageRange = .allTime
+    dashboard.providerFilter = "anthropic"
+    #expect(dashboard.selectedUsageEvents.map(\.id) == ["claude"])
+    #expect(dashboard.selectedUsage.inputTokens == 20)
+    dashboard.providerFilter = "All providers"
+    dashboard.modelFilter = "gpt-6-luna"
+    #expect(dashboard.selectedUsageEvents.map(\.id) == ["codex"])
+    #expect(dashboard.selectedUsage.inputTokens == 10)
 }
 
 @Test func usageAnalyticsCalculatesCostOnlyWhenEveryEventHasConfiguredPricing() {

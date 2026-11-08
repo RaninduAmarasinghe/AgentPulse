@@ -139,7 +139,8 @@ struct ModelPricingService: Sendable {
     }
 
     func estimate(usage: TokenUsage, model: String, providerID: String) -> Double? {
-        guard let key = ModelIdentifierResolver(rates: rates).resolve(providerID: providerID, rawModelID: model), let rate = rates[key] else { return nil }
+        guard let key = ModelIdentifierResolver(rates: rates).resolve(providerID: providerID, rawModelID: model),
+              let rate = rates[key], rate.status != .unavailable else { return nil }
         guard usage.cacheCreationUnknownTTLInputTokens == 0 else { return nil }
         if usage.cacheCreation5mInputTokens > 0 && rate.cacheWritePerMillion == nil { return nil }
         if usage.cacheCreation1hInputTokens > 0 && rate.cacheWrite1hPerMillion == nil { return nil }
