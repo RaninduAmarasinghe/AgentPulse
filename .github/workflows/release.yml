@@ -1,0 +1,59 @@
+
+name: AgentPulse Release
+
+# Trigger when a version tag is pushed
+on:
+  push:
+    tags:
+      - "v*"
+
+# Permissions required to publish GitHub Releases
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and Release macOS App
+    runs-on: macos-15
+
+    steps:
+      # 1. Checkout repository
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Install Swift
+      - name: Setup Swift
+        uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: "6.3.3"
+
+      # 3. Verify Swift version
+      - name: Check Swift version
+        run: swift --version
+
+      # 4. Resolve dependencies
+      - name: Resolve dependencies
+        run: swift package resolve
+
+      # 5. Build and create DMG
+      - name: Build AgentPulse DMG
+        run: |
+          chmod +x Scripts/package-app.sh
+          chmod +x Scripts/create-dmg.sh
+          Scripts/create-dmg.sh
+
+      # 6. Verify DMG
+      - name: Verify DMG
+        run: |
+          test -f .build/AgentPulse.dmg
+          ls -lh .build/AgentPulse.dmg
+
+      # 7. Publish GitHub Release
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            .build/AgentPulse.dmg \
+            --title "AgentPulse ${GITHUB_REF_NAME}" \
+            --generate-notes
