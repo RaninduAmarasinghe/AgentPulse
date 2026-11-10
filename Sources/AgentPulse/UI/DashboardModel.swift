@@ -36,9 +36,20 @@ final class DashboardModel: ObservableObject {
     @Published var isScanning = false
     @Published var scanError: String?
     @Published var persistenceNotice: String?
+    @Published private(set) var latestRelease: AppRelease?
+    @Published private(set) var updateCheckDate: Date?
+    @Published private(set) var isCheckingForUpdates = false
+    @Published private(set) var updateCheckError: String?
+
+    var installedVersion: String { UpdateChecker.installedVersion }
+    var updateAvailable: Bool {
+        guard let latestRelease else { return false }
+        return UpdateChecker.isNewer(latestRelease.tagName, than: installedVersion)
+    }
 
     private var sessionManager: SessionManager?
     private var refreshTask: Task<Void, Never>?
+    private var updateTask: Task<Void, Never>?
     private var lastUsageScanAt = Date.distantPast
     private let codexUsageCache = CodexUsageCache()
     private let claudeUsageCache = ClaudeUsageCache()
@@ -138,6 +149,13 @@ final class DashboardModel: ObservableObject {
 
     func start() {
         guard refreshTask == nil else { return }
+        updateTask = Task { [weak self] in
+            await self?.checkForUpdates()
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 86_400_000_000_000) } catch { break }
+                await self?.checkForUpdates()
+            }
+        }
         let pollingInterval = monitoringIntervalNanoseconds
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -154,6 +172,21 @@ final class DashboardModel: ObservableObject {
     func stop() {
         refreshTask?.cancel()
         refreshTask = nil
+        updateTask?.cancel()
+        updateTask = nil
+    }
+
+    func checkForUpdates() async {
+        guard !isCheckingForUpdates else { return }
+        isCheckingForUpdates = true
+        defer { isCheckingForUpdates = false }
+        do {
+            latestRelease = try await UpdateChecker.latestRelease()
+            updateCheckError = nil
+        } catch {
+            updateCheckError = "Could not check for updates. Check your internet connection and try again."
+        }
+        updateCheckDate = .now
     }
 
     func refresh() async {

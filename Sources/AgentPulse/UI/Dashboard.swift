@@ -1,5 +1,6 @@
 import SwiftUI
 import Charts
+import AppKit
 
 enum DashboardAppearance: String, CaseIterable, Identifiable {
     case system = "System"
@@ -241,9 +242,45 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 16) {
                 pageHeader("Updates", detail: "AGENTPULSE RELEASES")
                 VStack(alignment: .leading, spacing: 10) {
-                    sectionHeading("Installed version", trailing: "CURRENT BUILD")
-                    Text("Version information is not configured in this build.").font(.system(size: 12)).foregroundStyle(secondary)
-                    Text("Release checks will be available when a release source is configured.").font(.system(size: 11)).foregroundStyle(secondary)
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            sectionHeading("Installed version", trailing: "CURRENT BUILD")
+                            Text("Version \(model.installedVersion)").font(.system(size: 17, weight: .semibold, design: .rounded))
+                            if model.isCheckingForUpdates {
+                                Label("Checking GitHub Releases…", systemImage: "arrow.triangle.2.circlepath").font(.system(size: 11)).foregroundStyle(secondary)
+                            } else if let error = model.updateCheckError {
+                                Label(error, systemImage: "exclamationmark.circle").font(.system(size: 11)).foregroundStyle(amber)
+                            } else if let release = model.latestRelease {
+                                if model.updateAvailable {
+                                    Label("Version \(release.tagName) is available", systemImage: "arrow.down.circle.fill").font(.system(size: 12, weight: .medium)).foregroundStyle(green)
+                                } else {
+                                    Label("You’re up to date · \(release.tagName)", systemImage: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(green)
+                                }
+                            } else {
+                                Text("Check GitHub for the latest AgentPulse release.").font(.system(size: 11)).foregroundStyle(secondary)
+                            }
+                            if let checked = model.updateCheckDate {
+                                Text("Last checked \(checked.formatted(date: .omitted, time: .shortened))").font(.system(size: 10, design: .monospaced)).foregroundStyle(secondary)
+                            }
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 8) {
+                            Button {
+                                Task { await model.checkForUpdates() }
+                            } label: {
+                                Label("Check for Updates", systemImage: "arrow.clockwise")
+                            }
+                            .disabled(model.isCheckingForUpdates)
+                            .buttonStyle(.bordered).controlSize(.small)
+                            if model.updateAvailable, let release = model.latestRelease {
+                                Button("View Update") {
+                                    NSWorkspace.shared.open(release.htmlURL)
+                                }
+                                .buttonStyle(.borderedProminent).controlSize(.small)
+                            }
+                        }
+                    }
+                    Text("Update checks run automatically once a day. Release notes and downloads open on GitHub.").font(.system(size: 10)).foregroundStyle(secondary)
                 }.padding(16).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }.padding(28).frame(maxWidth: 900, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
         }
